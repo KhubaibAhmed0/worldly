@@ -1,5 +1,7 @@
 import type { BiomeId, WorldSpec } from './schema';
 
+export type ViewportMode = 'shaded' | 'elevation' | 'moisture' | 'slope';
+
 export interface BiomeDefinition {
   id: BiomeId;
   index: number;
@@ -35,6 +37,11 @@ export interface TerrainGrid {
   seaLevelNormalized: number;
   heights: Float32Array;
   slopes: Float32Array;
+  waterLevel: Float32Array;
+  waterDepth: Float32Array;
+  flowAccumulation: Float32Array;
+  moisture: Float32Array;
+  temperature: Float32Array;
   biomes: Uint8Array;
 }
 
@@ -42,6 +49,7 @@ export interface WorldStats {
   vertexCount: number;
   triangleCount: number;
   landFraction: number;
+  lakeFraction: number;
   minElevationMeters: number;
   maxElevationMeters: number;
   generationTimeMs: number;

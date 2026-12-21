@@ -10,12 +10,13 @@
 - Deterministic terrain generator (`island`, `continent`, `valley`, `archipelago`) with region elevation/biome envelopes.
 - Interactive Three.js studio viewport with `OrbitControls`, region overlays, raycast telemetry/selection, Undo/Redo, Presets, and `.worldforge.json` Save/Load.
 
-## Phase 2: Terrain & Environment — **Next**
-- Move generation pipeline into a Web Worker for non-blocking edits at `513×513`.
-- Add deterministic hydraulic/thermal erosion and priority-flood depression filling + lake masks.
-- Improve biome shading and interactive elevation/region editing tools.
+## Phase 2: Terrain & Environment — **Completed**
+- Non-blocking Web Worker generation pipeline with zero-copy `ArrayBuffer` transfer and latest-wins superseding.
+- Deterministic hydraulic droplet + thermal talus erosion (`erosionIterations` control).
+- Priority-flood depression filling for above-sea-level inland lakes + D8 flow accumulation + climate moisture/temperature fields.
+- Dedicated biome assignment module, elevated inland lake 3D rendering, Shaded/Elevation/Moisture/Slope analysis view modes, multi-type region creation, and per-region regeneration.
 
-## Phase 3: World Architecture — **Planned**
+## Phase 3: World Architecture — **Next**
 - Downhill river path generation, terrain carving, and river ribbon geometry.
 - Terrain-aware settlement placement with flattening pads and procedural building footprints.
 - Least-cost A* road networks connecting settlements.

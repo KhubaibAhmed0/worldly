@@ -5,6 +5,7 @@ import {
   type GeneratedWorld,
   type RegionSpec,
   type SelectedEntity,
+  type ViewportMode,
   type WorldSpec,
 } from '../../core';
 import { evaluateRegionWeight } from '../../generation';
@@ -36,6 +37,89 @@ function sampleTerrainHeightNormalized(world: GeneratedWorld, nx: number, nz: nu
   return hx0 + (hx1 - hx0) * tz;
 }
 
+function lerpRgb(
+  a: readonly [number, number, number],
+  b: readonly [number, number, number],
+  t: number,
+): [number, number, number] {
+  const k = Math.max(0, Math.min(1, t));
+  return [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k];
+}
+
+function computeVertexColor(
+  mode: ViewportMode,
+  h: number,
+  seaLevel: number,
+  maxElev: number,
+  slope: number,
+  moisture: number,
+  flow: number,
+  biomeIndex: number,
+): [number, number, number] {
+  if (mode === 'elevation') {
+    const stops: Array<{ t: number; rgb: readonly [number, number, number] }> = [
+      { t: 0.0, rgb: [0.06, 0.14, 0.34] },
+      { t: seaLevel, rgb: [0.14, 0.45, 0.56] },
+      { t: seaLevel + 0.05, rgb: [0.27, 0.58, 0.32] },
+      { t: 0.52, rgb: [0.76, 0.68, 0.35] },
+      { t: 0.76, rgb: [0.56, 0.34, 0.24] },
+      { t: 1.0, rgb: [0.95, 0.96, 0.98] },
+    ];
+    let rgb: [number, number, number] = [0.5, 0.5, 0.5];
+    for (let i = 0; i < stops.length - 1; i++) {
+      const s0 = stops[i]!;
+      const s1 = stops[i + 1]!;
+      if (h <= s1.t || i === stops.length - 2) {
+        const span = Math.max(s1.t - s0.t, 1e-4);
+        rgb = lerpRgb(s0.rgb, s1.rgb, (h - s0.t) / span);
+        break;
+      }
+    }
+    const elevM = h * maxElev;
+    const contour = Math.abs((elevM % 20) - 10) > 9.3 ? 0.78 : 1;
+    return [rgb[0] * contour, rgb[1] * contour, rgb[2] * contour];
+  }
+
+  if (mode === 'moisture') {
+    if (h < seaLevel) return [0.07, 0.2, 0.36];
+    const dry: [number, number, number] = [0.78, 0.62, 0.32];
+    const mid: [number, number, number] = [0.22, 0.56, 0.42];
+    const wet: [number, number, number] = [0.12, 0.44, 0.78];
+    const base = moisture < 0.5 ? lerpRgb(dry, mid, moisture * 2) : lerpRgb(mid, wet, (moisture - 0.5) * 2);
+    if (flow > 0.55) {
+      return lerpRgb(base, [0.18, 0.72, 0.96], Math.min(1, (flow - 0.55) * 2.2));
+    }
+    return base;
+  }
+
+  if (mode === 'slope') {
+    if (h < seaLevel) return [0.08, 0.16, 0.26];
+    const deg = Math.atan(slope) * (180 / Math.PI);
+    const flat: [number, number, number] = [0.18, 0.62, 0.36];
+    const medium: [number, number, number] = [0.86, 0.66, 0.18];
+    const steep: [number, number, number] = [0.84, 0.22, 0.22];
+    if (deg < 16) return lerpRgb(flat, medium, deg / 16);
+    return lerpRgb(medium, steep, Math.min(1, (deg - 16) / 22));
+  }
+
+  // Shaded biome mode with slope rock & subtle valley drainage accents
+  const biome = getBiomeByIndex(biomeIndex);
+  const rockBlend = Math.max(0, Math.min(1, (slope - 0.58) * 1.45));
+  const shade = 0.88 + h * 0.2;
+  let r = (biome.rgb[0] * (1 - rockBlend) + 0.41 * rockBlend) * shade;
+  let g = (biome.rgb[1] * (1 - rockBlend) + 0.40 * rockBlend) * shade;
+  let b = (biome.rgb[2] * (1 - rockBlend) + 0.39 * rockBlend) * shade;
+
+  if (h >= seaLevel && flow > 0.64) {
+    const streamT = Math.min(0.65, (flow - 0.64) * 1.8);
+    r = r * (1 - streamT) + 0.12 * streamT;
+    g = g * (1 - streamT) + 0.40 * streamT;
+    b = b * (1 - streamT) + 0.56 * streamT;
+  }
+
+  return [Math.min(1, r), Math.min(1, g), Math.min(1, b)];
+}
+
 export class ViewportController {
   private readonly container: HTMLElement;
   private readonly callbacks: ViewportCallbacks;
@@ -54,10 +138,12 @@ export class ViewportController {
 
   private terrainMesh: THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial> | null = null;
   private waterMesh: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshStandardMaterial> | null = null;
+  private lakeMesh: THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial> | null = null;
   private currentSpec: WorldSpec | null = null;
   private currentWorld: GeneratedWorld | null = null;
   private wireframe = false;
   private showOverlays = true;
+  private viewMode: ViewportMode = 'shaded';
   private animFrameId = 0;
   private pointerDownPos: { x: number; y: number } | null = null;
   private disposed = false;
@@ -126,6 +212,7 @@ export class ViewportController {
     this.updateEnvironment(spec);
     this.rebuildTerrain(world);
     this.rebuildWater(spec);
+    this.rebuildLakes(spec, world);
     this.rebuildOverlays(spec, world, selected);
     this.rebuildMarkers(spec, world, selected);
   }
@@ -147,6 +234,14 @@ export class ViewportController {
   public setShowOverlays(show: boolean): void {
     this.showOverlays = show;
     this.overlayGroup.visible = show;
+  }
+
+  public setViewMode(mode: ViewportMode): void {
+    if (this.viewMode === mode) return;
+    this.viewMode = mode;
+    if (this.currentWorld && this.terrainMesh) {
+      this.recolorTerrain(this.currentWorld);
+    }
   }
 
   public resetCamera(): void {
@@ -193,6 +288,43 @@ export class ViewportController {
     this.fog.density = spec.environment.fogDensity;
   }
 
+  private recolorTerrain(world: GeneratedWorld): void {
+    if (!this.terrainMesh) return;
+    const colorAttr = this.terrainMesh.geometry.getAttribute('color');
+    if (!(colorAttr instanceof THREE.BufferAttribute)) return;
+
+    const {
+      resolution,
+      maxElevationMeters,
+      seaLevelNormalized,
+      heights,
+      slopes,
+      moisture,
+      flowAccumulation,
+      biomes,
+    } = world.terrain;
+    const colors = colorAttr.array as Float32Array;
+    const count = resolution * resolution;
+
+    for (let idx = 0; idx < count; idx++) {
+      const [r, g, b] = computeVertexColor(
+        this.viewMode,
+        heights[idx] ?? 0,
+        seaLevelNormalized,
+        maxElevationMeters,
+        slopes[idx] ?? 0,
+        moisture[idx] ?? 0.5,
+        flowAccumulation[idx] ?? 0,
+        biomes[idx] ?? 3,
+      );
+      colors[idx * 3] = r;
+      colors[idx * 3 + 1] = g;
+      colors[idx * 3 + 2] = b;
+    }
+
+    colorAttr.needsUpdate = true;
+  }
+
   private rebuildTerrain(world: GeneratedWorld): void {
     if (this.terrainMesh) {
       this.scene.remove(this.terrainMesh);
@@ -201,7 +333,17 @@ export class ViewportController {
       this.terrainMesh = null;
     }
 
-    const { resolution, sizeMeters, maxElevationMeters, heights, slopes, biomes } = world.terrain;
+    const {
+      resolution,
+      sizeMeters,
+      maxElevationMeters,
+      seaLevelNormalized,
+      heights,
+      slopes,
+      moisture,
+      flowAccumulation,
+      biomes,
+    } = world.terrain;
     const vertexCount = resolution * resolution;
     const positions = new Float32Array(vertexCount * 3);
     const colors = new Float32Array(vertexCount * 3);
@@ -214,22 +356,24 @@ export class ViewportController {
         const x = -halfSize + ix * step;
         const idx = iz * resolution + ix;
         const h = heights[idx] ?? 0;
-        const slope = slopes[idx] ?? 0;
-        const biome = getBiomeByIndex(biomes[idx] ?? 3);
 
         positions[idx * 3] = x;
         positions[idx * 3 + 1] = h * maxElevationMeters;
         positions[idx * 3 + 2] = z;
 
-        const rockBlend = Math.max(0, Math.min(1, (slope - 0.55) * 1.4));
-        const shade = 0.88 + h * 0.2;
-        const r = (biome.rgb[0] * (1 - rockBlend) + 0.41 * rockBlend) * shade;
-        const g = (biome.rgb[1] * (1 - rockBlend) + 0.40 * rockBlend) * shade;
-        const b = (biome.rgb[2] * (1 - rockBlend) + 0.39 * rockBlend) * shade;
-
-        colors[idx * 3] = Math.min(1, r);
-        colors[idx * 3 + 1] = Math.min(1, g);
-        colors[idx * 3 + 2] = Math.min(1, b);
+        const [r, g, b] = computeVertexColor(
+          this.viewMode,
+          h,
+          seaLevelNormalized,
+          maxElevationMeters,
+          slopes[idx] ?? 0,
+          moisture[idx] ?? 0.5,
+          flowAccumulation[idx] ?? 0,
+          biomes[idx] ?? 3,
+        );
+        colors[idx * 3] = r;
+        colors[idx * 3 + 1] = g;
+        colors[idx * 3 + 2] = b;
       }
     }
 
@@ -296,6 +440,68 @@ export class ViewportController {
     this.waterMesh.position.y = seaY;
     this.waterMesh.receiveShadow = true;
     this.scene.add(this.waterMesh);
+  }
+
+  private rebuildLakes(spec: WorldSpec, world: GeneratedWorld): void {
+    if (this.lakeMesh) {
+      this.scene.remove(this.lakeMesh);
+      this.lakeMesh.geometry.dispose();
+      this.lakeMesh.material.dispose();
+      this.lakeMesh = null;
+    }
+
+    const { resolution, sizeMeters, maxElevationMeters, seaLevelNormalized, heights, waterLevel, waterDepth } =
+      world.terrain;
+    const halfSize = sizeMeters * 0.5;
+    const step = sizeMeters / (resolution - 1);
+    const positions: number[] = [];
+
+    const isLakeCell = (idx: number) =>
+      (heights[idx] ?? 0) >= seaLevelNormalized && (waterDepth[idx] ?? 0) > 0.005;
+
+    for (let iz = 0; iz < resolution - 1; iz++) {
+      for (let ix = 0; ix < resolution - 1; ix++) {
+        const a = iz * resolution + ix;
+        const b = a + 1;
+        const c = a + resolution;
+        const d = c + 1;
+
+        let surfaceNorm = -1;
+        if (isLakeCell(a)) surfaceNorm = Math.max(surfaceNorm, waterLevel[a] ?? 0);
+        if (isLakeCell(b)) surfaceNorm = Math.max(surfaceNorm, waterLevel[b] ?? 0);
+        if (isLakeCell(c)) surfaceNorm = Math.max(surfaceNorm, waterLevel[c] ?? 0);
+        if (isLakeCell(d)) surfaceNorm = Math.max(surfaceNorm, waterLevel[d] ?? 0);
+        if (surfaceNorm < 0) continue;
+
+        const y = surfaceNorm * maxElevationMeters;
+        const x0 = -halfSize + ix * step;
+        const x1 = x0 + step;
+        const z0 = -halfSize + iz * step;
+        const z1 = z0 + step;
+
+        positions.push(x0, y, z0, x0, y, z1, x1, y, z0, x1, y, z0, x0, y, z1, x1, y, z1);
+      }
+    }
+
+    if (positions.length === 0) return;
+
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geometry.computeVertexNormals();
+
+    const lakeColor = new THREE.Color(spec.environment.waterTintHex).offsetHSL(0.02, 0.08, 0.06);
+    const material = new THREE.MeshStandardMaterial({
+      color: lakeColor,
+      roughness: 0.16,
+      metalness: 0.2,
+      transparent: true,
+      opacity: 0.84,
+      side: THREE.DoubleSide,
+    });
+
+    this.lakeMesh = new THREE.Mesh(geometry, material);
+    this.lakeMesh.receiveShadow = true;
+    this.scene.add(this.lakeMesh);
   }
 
   private clearGroup(group: THREE.Group): void {
@@ -415,6 +621,7 @@ export class ViewportController {
     }
 
     const size = this.currentSpec.dimensions.sizeMeters;
+    const maxElev = this.currentSpec.dimensions.maxElevationMeters;
     const nx = Math.max(0, Math.min(1, hit.point.x / size + 0.5));
     const nz = Math.max(0, Math.min(1, hit.point.z / size + 0.5));
     const res = this.currentWorld.terrain.resolution;
@@ -422,6 +629,8 @@ export class ViewportController {
     const iz = Math.round(nz * (res - 1));
     const idx = iz * res + ix;
     const slope = this.currentWorld.terrain.slopes[idx] ?? 0;
+    const moisture = this.currentWorld.terrain.moisture[idx] ?? 0;
+    const depth = (this.currentWorld.terrain.waterDepth[idx] ?? 0) * maxElev;
     const biome = getBiomeByIndex(this.currentWorld.terrain.biomes[idx] ?? 3);
 
     this.callbacks.onHoverSample({
@@ -431,6 +640,8 @@ export class ViewportController {
       worldZ: hit.point.z,
       elevationMeters: hit.point.y,
       slopeDeg: Math.atan(slope) * (180 / Math.PI),
+      moisturePct: moisture * 100,
+      waterDepthMeters: depth,
       biomeLabel: biome.label,
     });
   };
@@ -508,6 +719,10 @@ export class ViewportController {
     if (this.waterMesh) {
       this.waterMesh.geometry.dispose();
       this.waterMesh.material.dispose();
+    }
+    if (this.lakeMesh) {
+      this.lakeMesh.geometry.dispose();
+      this.lakeMesh.material.dispose();
     }
     this.clearGroup(this.overlayGroup);
     this.clearGroup(this.markerGroup);

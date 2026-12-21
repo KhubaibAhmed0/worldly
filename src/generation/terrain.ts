@@ -1,14 +1,5 @@
 import { createNoise2D, type NoiseFunction2D } from 'simplex-noise';
-import {
-  BIOME_INDEX_BY_ID,
-  createPrng,
-  deriveSeed,
-  hashFloat32Array,
-  type GeneratedWorld,
-  type RegionSpec,
-  type TerrainGrid,
-  type WorldSpec,
-} from '../core';
+import { createPrng, deriveSeed, type RegionSpec, type WorldSpec } from '../core';
 
 function clamp(v: number, min: number, max: number): number {
   return v < min ? min : v > max ? max : v;
@@ -38,9 +29,7 @@ export function evaluateRegionWeight(region: RegionSpec, nx: number, nz: number)
   const halfH = (maxZ - minZ) * 0.5;
   const edgeDistX = Math.min(nx - minX, maxX - nx) / Math.max(halfW * falloff, 1e-4);
   const edgeDistZ = Math.min(nz - minZ, maxZ - nz) / Math.max(halfH * falloff, 1e-4);
-  const wx = smoothstep(0, 1, edgeDistX);
-  const wz = smoothstep(0, 1, edgeDistZ);
-  return wx * wz;
+  return smoothstep(0, 1, edgeDistX) * smoothstep(0, 1, edgeDistZ);
 }
 
 function sampleFbm(
@@ -122,22 +111,33 @@ function computeArchetypeEnvelope(
   }
 }
 
-export function generateTerrain(spec: WorldSpec): {
-  terrain: TerrainGrid;
-  stats: GeneratedWorld['stats'];
-} {
-  const startMs = performance.now();
+export function enforceIslandPerimeter(heights: Float32Array, spec: WorldSpec): void {
+  if (spec.geography.archetype !== 'island') return;
   const res = spec.dimensions.resolution;
-  const count = res * res;
-  const heights = new Float32Array(count);
-  const slopes = new Float32Array(count);
-  const biomes = new Uint8Array(count);
+  const seaLevel = spec.dimensions.seaLevelNormalized;
+  const edgeFloor = Math.max(0.02, seaLevel * 0.35);
+
+  for (let iz = 0; iz < res; iz++) {
+    const nz = iz / (res - 1);
+    for (let ix = 0; ix < res; ix++) {
+      const nx = ix / (res - 1);
+      const edgeDist = Math.min(nx, 1 - nx, nz, 1 - nz);
+      if (edgeDist >= 0.075) continue;
+      const borderFade = smoothstep(0, 0.075, edgeDist);
+      const idx = iz * res + ix;
+      heights[idx] = clamp(edgeFloor + (heights[idx]! - edgeFloor) * borderFade, 0, 1);
+    }
+  }
+}
+
+export function synthesizeBaseHeightmap(spec: WorldSpec): Float32Array {
+  const res = spec.dimensions.resolution;
+  const heights = new Float32Array(res * res);
 
   const baseNoise = createNoise2D(createPrng(deriveSeed(spec.seed, 'terrain_base')));
   const ridgeNoise = createNoise2D(createPrng(deriveSeed(spec.seed, 'terrain_ridge')));
   const warpNoise = createNoise2D(createPrng(deriveSeed(spec.seed, 'terrain_warp')));
   const macroNoise = createNoise2D(createPrng(deriveSeed(spec.seed, 'terrain_macro')));
-  const moistureNoise = createNoise2D(createPrng(deriveSeed(spec.seed, 'climate_moisture')));
 
   const regionNoises = spec.regions.map((region) =>
     createNoise2D(createPrng(deriveSeed(spec.seed, `region:${region.seedSalt ?? region.id}`))),
@@ -146,11 +146,6 @@ export function generateTerrain(spec: WorldSpec): {
   const freq = spec.geography.noiseFrequency;
   const octaves = spec.geography.octaves;
   const persistence = 0.36 + spec.geography.roughness * 0.28;
-  const seaLevel = spec.dimensions.seaLevelNormalized;
-
-  let minH = 1;
-  let maxH = 0;
-  let landCells = 0;
 
   for (let iz = 0; iz < res; iz++) {
     const nz = iz / (res - 1);
@@ -164,7 +159,13 @@ export function generateTerrain(spec: WorldSpec): {
       const sz = (nz + wz) * freq;
 
       const fbm = (sampleFbm(baseNoise, sx, sz, octaves, persistence) + 1) * 0.5;
-      const ridged = sampleRidged(ridgeNoise, sx * 0.85, sz * 0.85, Math.max(2, octaves - 1), persistence);
+      const ridged = sampleRidged(
+        ridgeNoise,
+        sx * 0.85,
+        sz * 0.85,
+        Math.max(2, octaves - 1),
+        persistence,
+      );
       const ridgeBlend = smoothstep(0.42, 0.82, fbm) * (0.25 + spec.geography.roughness * 0.45);
       let h = fbm * (1 - ridgeBlend) + ridged * ridgeBlend;
 
@@ -188,31 +189,24 @@ export function generateTerrain(spec: WorldSpec): {
         }
       }
 
-      if (spec.geography.archetype === 'island') {
-        const edgeDist = Math.min(nx, 1 - nx, nz, 1 - nz);
-        const borderFade = smoothstep(0, 0.075, edgeDist);
-        const edgeFloor = Math.max(0.02, seaLevel * 0.35);
-        h = edgeFloor + (h - edgeFloor) * borderFade;
-      }
-
-      h = clamp(h, 0, 1);
-      heights[idx] = h;
-      if (h < minH) minH = h;
-      if (h > maxH) maxH = h;
-      if (h >= seaLevel) landCells++;
+      heights[idx] = clamp(h, 0, 1);
     }
   }
 
+  enforceIslandPerimeter(heights, spec);
+  return heights;
+}
+
+export function computeSlopes(heights: Float32Array, spec: WorldSpec): Float32Array {
+  const res = spec.dimensions.resolution;
+  const slopes = new Float32Array(res * res);
   const cellSizeMeters = spec.dimensions.sizeMeters / (res - 1);
   const elevScale = spec.dimensions.maxElevationMeters;
 
   for (let iz = 0; iz < res; iz++) {
-    const nz = iz / (res - 1);
     const zPrev = Math.max(0, iz - 1);
     const zNext = Math.min(res - 1, iz + 1);
-
     for (let ix = 0; ix < res; ix++) {
-      const nx = ix / (res - 1);
       const xPrev = Math.max(0, ix - 1);
       const xNext = Math.min(res - 1, ix + 1);
       const idx = iz * res + ix;
@@ -223,83 +217,9 @@ export function generateTerrain(spec: WorldSpec): {
       const dhdz =
         ((heights[zNext * res + ix]! - heights[zPrev * res + ix]!) * elevScale) /
         ((zNext - zPrev) * cellSizeMeters);
-      const slope = Math.hypot(dhdx, dhdz);
-      slopes[idx] = slope;
-
-      const h = heights[idx]!;
-      let biomeIdx: number;
-      if (h < seaLevel - 0.06) {
-        biomeIdx = BIOME_INDEX_BY_ID.deep_water;
-      } else if (h < seaLevel) {
-        biomeIdx = BIOME_INDEX_BY_ID.shallow_water;
-      } else {
-        const aboveSea = (h - seaLevel) / Math.max(1 - seaLevel, 0.01);
-        const moisture = clamp(
-          (moistureNoise(nx * 2.4, nz * 2.4) + 1) * 0.5 + spec.geography.moistureBias,
-          0,
-          1,
-        );
-        const temperature = clamp(
-          1 - aboveSea * 0.85 - Math.abs(nz - 0.5) * 0.25 + spec.geography.temperatureBias,
-          0,
-          1,
-        );
-
-        if (aboveSea < 0.045 && slope < 0.45) {
-          biomeIdx = BIOME_INDEX_BY_ID.beach;
-        } else if (aboveSea > 0.72 || (aboveSea > 0.56 && temperature < 0.28)) {
-          biomeIdx = BIOME_INDEX_BY_ID.snow;
-        } else if (aboveSea > 0.52 || slope > 0.78) {
-          biomeIdx = BIOME_INDEX_BY_ID.mountain;
-        } else if (aboveSea > 0.36) {
-          biomeIdx = temperature < 0.35 ? BIOME_INDEX_BY_ID.tundra : BIOME_INDEX_BY_ID.highland;
-        } else if (moisture < 0.28 && temperature > 0.52) {
-          biomeIdx = BIOME_INDEX_BY_ID.desert;
-        } else if (temperature < 0.3) {
-          biomeIdx = BIOME_INDEX_BY_ID.tundra;
-        } else if (moisture > 0.52) {
-          biomeIdx = BIOME_INDEX_BY_ID.forest;
-        } else {
-          biomeIdx = BIOME_INDEX_BY_ID.plains;
-        }
-
-        let strongestOverrideWeight = 0.28;
-        for (let r = 0; r < spec.regions.length; r++) {
-          const region = spec.regions[r]!;
-          if (!region.biomeOverride) continue;
-          const w = evaluateRegionWeight(region, nx, nz);
-          if (w > strongestOverrideWeight) {
-            strongestOverrideWeight = w;
-            biomeIdx = BIOME_INDEX_BY_ID[region.biomeOverride];
-          }
-        }
-      }
-
-      biomes[idx] = biomeIdx;
+      slopes[idx] = Math.hypot(dhdx, dhdz);
     }
   }
 
-  const generationTimeMs = Math.round((performance.now() - startMs) * 100) / 100;
-  const terrain: TerrainGrid = {
-    resolution: res,
-    sizeMeters: spec.dimensions.sizeMeters,
-    maxElevationMeters: elevScale,
-    seaLevelNormalized: seaLevel,
-    heights,
-    slopes,
-    biomes,
-  };
-
-  return {
-    terrain,
-    stats: {
-      vertexCount: count,
-      triangleCount: (res - 1) * (res - 1) * 2,
-      landFraction: landCells / count,
-      minElevationMeters: minH * elevScale,
-      maxElevationMeters: maxH * elevScale,
-      generationTimeMs,
-      checksum: hashFloat32Array(heights),
-    },
-  };
+  return slopes;
 }

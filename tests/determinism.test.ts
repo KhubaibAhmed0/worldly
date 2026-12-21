@@ -13,6 +13,9 @@ describe('Deterministic generation', () => {
 
     expect(worldA.stats.checksum).toBe(worldB.stats.checksum);
     expect(worldA.terrain.heights).toEqual(worldB.terrain.heights);
+    expect(worldA.terrain.waterDepth).toEqual(worldB.terrain.waterDepth);
+    expect(worldA.terrain.flowAccumulation).toEqual(worldB.terrain.flowAccumulation);
+    expect(worldA.terrain.moisture).toEqual(worldB.terrain.moisture);
     expect(worldA.terrain.biomes).toEqual(worldB.terrain.biomes);
   });
 

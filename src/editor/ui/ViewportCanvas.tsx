@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { Loader2 } from 'lucide-react';
 import { useWorldStore } from '../state/useWorldStore';
 import { ViewportController } from '../viewport/ViewportController';
 
@@ -11,6 +12,8 @@ export function ViewportCanvas() {
   const selectedEntity = useWorldStore((s) => s.selectedEntity);
   const wireframe = useWorldStore((s) => s.wireframe);
   const showRegionOverlays = useWorldStore((s) => s.showRegionOverlays);
+  const viewMode = useWorldStore((s) => s.viewMode);
+  const isGenerating = useWorldStore((s) => s.isGenerating);
   const hoverSample = useWorldStore((s) => s.hoverSample);
   const statusNotice = useWorldStore((s) => s.statusNotice);
   const focusRequest = useWorldStore((s) => s.focusRequest);
@@ -29,11 +32,9 @@ export function ViewportCanvas() {
       onSelectEntity: setSelectedEntity,
     });
     controllerRef.current = controller;
-    controller.setWorld(
-      useWorldStore.getState().spec,
-      useWorldStore.getState().world,
-      useWorldStore.getState().selectedEntity,
-    );
+    const state = useWorldStore.getState();
+    controller.setViewMode(state.viewMode);
+    controller.setWorld(state.spec, state.world, state.selectedEntity);
     controller.resetCamera();
 
     return () => {
@@ -59,6 +60,10 @@ export function ViewportCanvas() {
   }, [showRegionOverlays]);
 
   useEffect(() => {
+    controllerRef.current?.setViewMode(viewMode);
+  }, [viewMode]);
+
+  useEffect(() => {
     if (focusRequest) {
       controllerRef.current?.focusNormalizedPoint(focusRequest.nx, focusRequest.nz);
     }
@@ -73,6 +78,13 @@ export function ViewportCanvas() {
   return (
     <main className="relative flex flex-1 flex-col overflow-hidden bg-zinc-950">
       <div ref={containerRef} className="relative flex-1 cursor-grab active:cursor-grabbing" />
+
+      {isGenerating && (
+        <div className="pointer-events-none absolute top-3 right-3 flex items-center gap-1.5 rounded border border-amber-500/30 bg-zinc-950/85 px-2.5 py-1 text-[11px] text-amber-300 backdrop-blur">
+          <Loader2 className="h-3 w-3 animate-spin" />
+          <span>Synthesizing...</span>
+        </div>
+      )}
 
       {statusNotice && (
         <div
@@ -103,6 +115,12 @@ export function ViewportCanvas() {
               </span>
               <span>Elev {hoverSample.elevationMeters.toFixed(1)} m</span>
               <span>Slope {hoverSample.slopeDeg.toFixed(0)}°</span>
+              <span>Moist {hoverSample.moisturePct.toFixed(0)}%</span>
+              {hoverSample.waterDepthMeters > 0.4 && (
+                <span className="text-sky-400">
+                  Depth {hoverSample.waterDepthMeters.toFixed(1)} m
+                </span>
+              )}
               <span className="truncate text-amber-300">{hoverSample.biomeLabel}</span>
             </>
           ) : (

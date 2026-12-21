@@ -5,12 +5,11 @@ import {
   Globe,
   Layers,
   Lock,
-  Plus,
   Route,
   Unlock,
   Waves,
 } from 'lucide-react';
-import type { RegionSpec } from '../../core';
+import type { RegionKind, RegionSpec } from '../../core';
 import { useWorldStore } from '../state/useWorldStore';
 
 function getRegionCenter(region: RegionSpec): { nx: number; nz: number } {
@@ -22,6 +21,16 @@ function getRegionCenter(region: RegionSpec): { nx: number; nz: number } {
     nz: (region.shape.minZ + region.shape.maxZ) * 0.5,
   };
 }
+
+const ADD_REGION_OPTIONS: readonly { kind: RegionKind; label: string }[] = [
+  { kind: 'mountain_range', label: 'Mountain Range' },
+  { kind: 'valley', label: 'Valley' },
+  { kind: 'lake_basin', label: 'Lake Basin' },
+  { kind: 'forest', label: 'Forest' },
+  { kind: 'desert', label: 'Desert' },
+  { kind: 'plains', label: 'Plains' },
+  { kind: 'tundra', label: 'Tundra' },
+];
 
 export function HierarchyPanel() {
   const spec = useWorldStore((s) => s.spec);
@@ -65,15 +74,23 @@ export function HierarchyPanel() {
               <Layers className="h-3 w-3" />
               Regions ({spec.regions.length})
             </span>
-            <button
-              type="button"
-              onClick={() => addRegion('mountain_range')}
-              className="flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[11px] text-amber-400 hover:bg-amber-500/15"
-              title="Add new terrain region"
+            <select
+              aria-label="Add terrain region"
+              value=""
+              onChange={(e) => {
+                if (e.target.value) addRegion(e.target.value as RegionKind);
+              }}
+              className="rounded border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-[11px] text-amber-300 hover:bg-amber-500/20 focus:outline-none"
             >
-              <Plus className="h-3 w-3" />
-              Add
-            </button>
+              <option value="" disabled>
+                + Add
+              </option>
+              {ADD_REGION_OPTIONS.map((opt) => (
+                <option key={opt.kind} value={opt.kind} className="bg-zinc-900 text-zinc-100">
+                  {opt.label}
+                </option>
+              ))}
+            </select>
           </div>
           <div className="space-y-0.5">
             {spec.regions.length === 0 ? (

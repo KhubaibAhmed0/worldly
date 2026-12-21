@@ -1,4 +1,4 @@
-import { Lock, Trash2, Unlock } from 'lucide-react';
+import { Lock, RefreshCw, Trash2, Unlock } from 'lucide-react';
 import {
   BIOME_IDS,
   REGION_KINDS,
@@ -53,6 +53,7 @@ function SliderRow({
 
 function RegionInspector({ region }: { region: RegionSpec }) {
   const updateRegion = useWorldStore((s) => s.updateRegion);
+  const regenerateRegion = useWorldStore((s) => s.regenerateRegion);
   const deleteSelectedEntity = useWorldStore((s) => s.deleteSelectedEntity);
 
   const shape = region.shape;
@@ -80,9 +81,18 @@ function RegionInspector({ region }: { region: RegionSpec }) {
 
   return (
     <div className="space-y-4">
-      <div className="flex items-center justify-between">
-        <span className="font-mono text-[10px] text-zinc-500">{region.id}</span>
-        <div className="flex items-center gap-1">
+      <div className="flex items-center justify-between gap-1">
+        <span className="truncate font-mono text-[10px] text-zinc-500">{region.id}</span>
+        <div className="flex shrink-0 items-center gap-1">
+          <button
+            type="button"
+            disabled={region.locked}
+            onClick={() => regenerateRegion(region.id)}
+            className="rounded border border-zinc-800 bg-zinc-900 p-1 text-zinc-300 hover:bg-zinc-800 disabled:opacity-35"
+            title="Regenerate region detail seed"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+          </button>
           <button
             type="button"
             onClick={() => updateRegion(region.id, { locked: !region.locked })}
@@ -142,7 +152,7 @@ function RegionInspector({ region }: { region: RegionSpec }) {
           <span className="text-[11px] text-zinc-400">Shape</span>
           <select
             disabled={region.locked}
-            value={region.shape.type}
+            value={shape.type}
             onChange={(e) => toggleShapeType(e.target.value as 'circle' | 'rect')}
             className="w-full rounded border border-zinc-800 bg-zinc-900 px-2 py-1 text-zinc-100 disabled:opacity-40"
           >
@@ -339,7 +349,7 @@ export function InspectorPanel() {
               </div>
             </div>
             <p className="text-[11px] text-zinc-500">
-              Hydrology carving & river mesh generation arrive in Phase 2–3.
+              Natural valley flow accumulation is active; river channel carving & ribbon geometry arrive in Phase 3.
             </p>
           </div>
         ) : selectedRoad ? (
@@ -474,7 +484,7 @@ export function InspectorPanel() {
 
             <section className="space-y-3 border-t border-zinc-800 pt-4">
               <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
-                Terrain Synthesis
+                Terrain & Erosion
               </div>
               <SliderRow
                 label="Roughness"
@@ -508,6 +518,17 @@ export function InspectorPanel() {
                 }
               />
               <SliderRow
+                label="Erosion Iterations"
+                value={spec.geography.erosionIterations}
+                min={0}
+                max={30}
+                step={1}
+                display={String(spec.geography.erosionIterations)}
+                onChange={(erosionIterations) =>
+                  commitSpec({ ...spec, geography: { ...spec.geography, erosionIterations } })
+                }
+              />
+              <SliderRow
                 label="Moisture Bias"
                 value={spec.geography.moistureBias}
                 min={-0.4}
@@ -531,7 +552,7 @@ export function InspectorPanel() {
 
             <section className="space-y-3 border-t border-zinc-800 pt-4">
               <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
-                Lighting
+                Environment & Water
               </div>
               <SliderRow
                 label="Sun Azimuth"
@@ -561,6 +582,20 @@ export function InspectorPanel() {
                   })
                 }
               />
+              <label className="flex items-center justify-between pt-1">
+                <span className="text-[11px] text-zinc-400">Water Tint</span>
+                <input
+                  type="color"
+                  value={spec.environment.waterTintHex}
+                  onChange={(e) =>
+                    commitSpec({
+                      ...spec,
+                      environment: { ...spec.environment, waterTintHex: e.target.value },
+                    })
+                  }
+                  className="h-6 w-12 cursor-pointer rounded border border-zinc-700 bg-zinc-900"
+                />
+              </label>
             </section>
           </>
         )}

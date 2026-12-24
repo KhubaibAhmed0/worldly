@@ -10,7 +10,7 @@ import {
   Waves,
 } from 'lucide-react';
 import type { RegionKind, RegionSpec } from '../../core';
-import { useWorldStore } from '../state/useWorldStore';
+import { useGeneratedWorld, useWorldStore } from '../state/useWorldStore';
 
 function getRegionCenter(region: RegionSpec): { nx: number; nz: number } {
   if (region.shape.type === 'circle') {
@@ -34,7 +34,7 @@ const ADD_REGION_OPTIONS: readonly { kind: RegionKind; label: string }[] = [
 
 export function HierarchyPanel() {
   const spec = useWorldStore((s) => s.spec);
-  const world = useWorldStore((s) => s.world);
+  const world = useGeneratedWorld();
   const selectedEntity = useWorldStore((s) => s.selectedEntity);
   const setSelectedEntity = useWorldStore((s) => s.setSelectedEntity);
   const addRegion = useWorldStore((s) => s.addRegion);

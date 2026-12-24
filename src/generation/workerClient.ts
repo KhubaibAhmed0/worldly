@@ -2,36 +2,55 @@ import type { GeneratedWorld, WorldSpec } from '../core';
 import { generateWorld } from './pipeline';
 import type { WorkerRequestMessage, WorkerResponseMessage } from './worker';
 
+interface GenerationJob {
+  requestId: number;
+  spec: WorldSpec;
+  resolve: (world: GeneratedWorld) => void;
+  reject: (err: Error) => void;
+}
+
 let sharedWorker: Worker | null = null;
 let nextRequestId = 1;
-const pending = new Map<
-  number,
-  { resolve: (world: GeneratedWorld) => void; reject: (err: Error) => void }
->();
+let activeJob: GenerationJob | null = null;
+let queuedJob: GenerationJob | null = null;
+
+function startJob(worker: Worker, job: GenerationJob): void {
+  activeJob = job;
+  const message: WorkerRequestMessage = { requestId: job.requestId, spec: job.spec };
+  worker.postMessage(message);
+}
 
 function getWorker(): Worker | null {
   if (typeof Worker === 'undefined') return null;
   if (!sharedWorker) {
     try {
-      sharedWorker = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' });
-      sharedWorker.onmessage = (event: MessageEvent<WorkerResponseMessage>) => {
+      const worker = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' });
+      worker.onmessage = (event: MessageEvent<WorkerResponseMessage>) => {
         const msg = event.data;
-        const entry = pending.get(msg.requestId);
-        if (!entry) return;
-        pending.delete(msg.requestId);
+        const job = activeJob;
+        if (!job || job.requestId !== msg.requestId) return;
+        activeJob = null;
+        if (queuedJob) {
+          const next = queuedJob;
+          queuedJob = null;
+          startJob(worker, next);
+        }
         if (msg.ok) {
-          entry.resolve(msg.world);
+          job.resolve(msg.world);
         } else {
-          entry.reject(new Error(msg.error));
+          job.reject(new Error(msg.error));
         }
       };
-      sharedWorker.onerror = (event) => {
+      worker.onerror = (event) => {
         const err = new Error(event.message || 'Terrain worker crashed');
-        pending.forEach((entry) => entry.reject(err));
-        pending.clear();
-        sharedWorker?.terminate();
+        const failed = [activeJob, queuedJob];
+        activeJob = null;
+        queuedJob = null;
+        worker.terminate();
         sharedWorker = null;
+        failed.forEach((job) => job?.reject(err));
       };
+      sharedWorker = worker;
     } catch {
       return null;
     }
@@ -39,16 +58,23 @@ function getWorker(): Worker | null {
   return sharedWorker;
 }
 
+/**
+ * Generates a world off the main thread. At most one job runs and one waits: a newer request
+ * replaces (and rejects) the waiting one, so rapid edits never build up a backlog of stale worlds.
+ */
 export function generateWorldAsync(spec: WorldSpec): Promise<GeneratedWorld> {
   const worker = getWorker();
   if (!worker) {
     return Promise.resolve().then(() => generateWorld(spec));
   }
 
-  const requestId = nextRequestId++;
   return new Promise<GeneratedWorld>((resolve, reject) => {
-    pending.set(requestId, { resolve, reject });
-    const message: WorkerRequestMessage = { requestId, spec };
-    worker.postMessage(message);
+    const job: GenerationJob = { requestId: nextRequestId++, spec, resolve, reject };
+    if (!activeJob) {
+      startJob(worker, job);
+      return;
+    }
+    queuedJob?.reject(new Error('Superseded by a newer generation request'));
+    queuedJob = job;
   });
 }

@@ -1,14 +1,15 @@
 import { useEffect, useRef } from 'react';
 import { Loader2 } from 'lucide-react';
-import { useWorldStore } from '../state/useWorldStore';
+import { useGeneratedWorld, useWorldStore } from '../state/useWorldStore';
 import { ViewportController } from '../viewport/ViewportController';
 
 export function ViewportCanvas() {
   const containerRef = useRef<HTMLDivElement>(null);
   const controllerRef = useRef<ViewportController | null>(null);
 
-  const spec = useWorldStore((s) => s.spec);
-  const world = useWorldStore((s) => s.world);
+  // Render the spec the world was generated from, not the edited spec still being generated
+  const worldSpec = useWorldStore((s) => s.worldSpec);
+  const world = useGeneratedWorld();
   const selectedEntity = useWorldStore((s) => s.selectedEntity);
   const wireframe = useWorldStore((s) => s.wireframe);
   const showRegionOverlays = useWorldStore((s) => s.showRegionOverlays);
@@ -37,7 +38,6 @@ export function ViewportCanvas() {
     controller.setQualityProfile(state.qualityProfile);
     controller.setViewMode(state.viewMode);
     controller.setShowOverlays(state.showRegionOverlays);
-    controller.setWorld(state.spec, state.world, state.selectedEntity);
 
     return () => {
       controller.dispose();
@@ -46,8 +46,8 @@ export function ViewportCanvas() {
   }, [setHoverSample, setSelectedEntity]);
 
   useEffect(() => {
-    controllerRef.current?.setWorld(spec, world, selectedEntity);
-  }, [spec, world]);
+    controllerRef.current?.setWorld(worldSpec, world, selectedEntity);
+  }, [worldSpec, world]);
 
   useEffect(() => {
     controllerRef.current?.setSelection(selectedEntity);

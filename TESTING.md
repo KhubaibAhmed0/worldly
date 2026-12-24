@@ -13,11 +13,12 @@ All core and generation tests run deterministically in Node via Vitest (`tests/`
 | `tests/architecture.test.ts` | Monotonic downhill rivers, settlement dry-land relocation & fortification generation, A* road endpoint connectivity, deterministic vegetation spatial exclusions above sea level. |
 | `tests/benchmarks.test.ts` | All 4 landscape benchmarks generate distinct deterministic topographies, `waterEnabled: false` enforces strictly zero water/lakes/rivers/waterfalls, cliff waterfall detector catches steep plunges and ignores gentle streams. |
 | `tests/actions.test.ts` | All 9 `WorldAction` types, entity `locked` enforcement, atomic batch rollback on partial failure, cascading road cleanup on unlocked settlement deletion. |
+| `tests/worldStore.test.ts` | Worker-only startup, spec/world pairing, superseded-request handling, lighting edits without regeneration, undo mid-generation, worker crash recovery. |
 
 ## Verification Pipeline
 
 1. `pnpm.cmd typecheck` (`tsc --noEmit`)
-2. `pnpm.cmd test` (Vitest — 29 tests across 7 files)
+2. `pnpm.cmd test` (Vitest — 51 tests across 11 files)
 3. `pnpm.cmd build` (production Vite + Web Worker bundle)
 4. Live WebGL multi-benchmark visual inspection across Alpine, Temperate, Desert Canyon, and Tropical landscapes.
 

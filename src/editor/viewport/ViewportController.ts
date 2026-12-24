@@ -645,6 +645,17 @@ export class ViewportController {
   }
 
   public setWorld(spec: WorldSpec, world: GeneratedWorld, selected: SelectedEntity): void {
+    if (world === this.currentWorld) {
+      // Same generated world: only presentation settings (sun, haze, water tint) can differ
+      if (spec !== this.currentSpec) {
+        this.currentSpec = spec;
+        this.updateEnvironment(spec);
+        this.syncWaterUniforms(spec);
+        this.waterReflection.markDirty();
+      }
+      return;
+    }
+
     const categoryChanged = this.currentCategory !== spec.geography.category;
     this.currentSpec = spec;
     this.currentWorld = world;

@@ -18,7 +18,7 @@ import {
   type ViewportMode,
   type WorldSpec,
 } from '../../core';
-import { generateWorld, generateWorldAsync } from '../../generation';
+import { generateWorldAsync } from '../../generation';
 
 const STORAGE_KEY = 'worldforge.currentSpec.v2';
 const MAX_HISTORY = 50;
@@ -42,7 +42,10 @@ export interface StatusNotice {
 
 interface WorldStoreState {
   spec: WorldSpec;
-  world: GeneratedWorld;
+  /** Latest generated world, or null until the first generation finishes. */
+  world: GeneratedWorld | null;
+  /** Spec that `world` represents; lags behind `spec` while a new world is generating. */
+  worldSpec: WorldSpec;
   past: WorldSpec[];
   future: WorldSpec[];
   selectedEntity: SelectedEntity;
@@ -56,7 +59,7 @@ interface WorldStoreState {
   focusRequest: { nx: number; nz: number; nonce: number } | null;
   cameraPresetRequest: { preset: CameraPreset; nonce: number } | null;
 
-  commitSpec: (nextSpec: WorldSpec, notice?: string) => boolean;
+  commitSpec: (nextSpec: WorldSpec, notice?: string, resetCamera?: boolean) => boolean;
   dispatchActions: (actions: readonly unknown[]) => boolean;
   undo: () => void;
   redo: () => void;
@@ -110,21 +113,63 @@ function persistSpecDraft(spec: WorldSpec): void {
 }
 
 const initialSpec = loadInitialSpec();
-const initialWorld = generateWorld(initialSpec);
-let activeGenToken = 0;
+
+/** Identifies everything that affects generation, leaving out presentation-only and bookkeeping fields. */
+function generationKey(spec: WorldSpec): string {
+  const { name: _name, createdAt: _created, updatedAt: _updated, environment: _env, ...inputs } = spec;
+  return JSON.stringify(inputs);
+}
 
 export const useWorldStore = create<WorldStoreState>((set, get) => {
-  const triggerAsyncGeneration = (spec: WorldSpec) => {
+  let activeGenToken = 0;
+  let worldKey: string | null = null;
+  let inFlightKey: string | null = null;
+  let vistaOnArrival = false;
+
+  const showWorld = (patch: Partial<WorldStoreState>) => {
+    const resetCamera = vistaOnArrival;
+    vistaOnArrival = false;
+    set((s) => ({
+      ...patch,
+      worldSpec: s.spec,
+      isGenerating: false,
+      ...(resetCamera && {
+        cameraPresetRequest: {
+          preset: 'vista' as const,
+          nonce: (s.cameraPresetRequest?.nonce ?? 0) + 1,
+        },
+      }),
+    }));
+  };
+
+  /** Brings the displayed world up to date with `spec`, generating only when its inputs changed. */
+  const syncWorld = (spec: WorldSpec, resetCamera = false) => {
+    if (resetCamera) vistaOnArrival = true;
+    const key = generationKey(spec);
+
+    if (key === worldKey) {
+      activeGenToken++;
+      inFlightKey = null;
+      showWorld({});
+      return;
+    }
+    if (key === inFlightKey) return;
+
     const token = ++activeGenToken;
+    inFlightKey = key;
     set({ isGenerating: true });
 
     generateWorldAsync(spec)
       .then((nextWorld) => {
         if (token !== activeGenToken) return;
-        set({ world: nextWorld, isGenerating: false });
+        worldKey = key;
+        inFlightKey = null;
+        showWorld({ world: nextWorld });
       })
       .catch((err) => {
         if (token !== activeGenToken) return;
+        inFlightKey = null;
+        vistaOnArrival = false;
         set({
           isGenerating: false,
           statusNotice: {
@@ -135,9 +180,13 @@ export const useWorldStore = create<WorldStoreState>((set, get) => {
       });
   };
 
+  // Deferred so the initial state below is in place before generation reports back
+  queueMicrotask(() => syncWorld(get().spec));
+
   return {
     spec: initialSpec,
-    world: initialWorld,
+    world: null,
+    worldSpec: initialSpec,
     past: [],
     future: [],
     selectedEntity: { kind: 'world', id: initialSpec.id },
@@ -145,13 +194,13 @@ export const useWorldStore = create<WorldStoreState>((set, get) => {
     showRegionOverlays: false,
     viewMode: 'shaded',
     qualityProfile: 'balanced',
-    isGenerating: false,
+    isGenerating: true,
     hoverSample: null,
     statusNotice: null,
     focusRequest: null,
     cameraPresetRequest: null,
 
-    commitSpec: (candidate, notice) => {
+    commitSpec: (candidate, notice, resetCamera) => {
       const stamped: WorldSpec = { ...candidate, updatedAt: new Date().toISOString() };
       const validated = validateWorldSpec(stamped);
       if (!validated.ok) {
@@ -169,7 +218,7 @@ export const useWorldStore = create<WorldStoreState>((set, get) => {
         future: [],
         statusNotice: notice ? { tone: 'info', text: notice } : null,
       }));
-      triggerAsyncGeneration(validated.data);
+      syncWorld(validated.data, resetCamera);
       return true;
     },
 
@@ -192,7 +241,7 @@ export const useWorldStore = create<WorldStoreState>((set, get) => {
           text: result.appliedSummaries.join('; ') || 'World updated',
         },
       }));
-      triggerAsyncGeneration(result.spec);
+      syncWorld(result.spec);
       return true;
     },
 
@@ -208,7 +257,7 @@ export const useWorldStore = create<WorldStoreState>((set, get) => {
         selectedEntity: { kind: 'world', id: previous.id },
         statusNotice: { tone: 'info', text: 'Undid last change' },
       });
-      triggerAsyncGeneration(previous);
+      syncWorld(previous);
     },
 
     redo: () => {
@@ -223,19 +272,16 @@ export const useWorldStore = create<WorldStoreState>((set, get) => {
         selectedEntity: { kind: 'world', id: next.id },
         statusNotice: { tone: 'info', text: 'Redid change' },
       });
-      triggerAsyncGeneration(next);
+      syncWorld(next);
     },
 
     loadPreset: (presetId) => {
       const preset = WORLD_PRESETS.find((p) => p.id === presetId);
       if (!preset) return;
       const nextSpec = preset.create();
-      const ok = get().commitSpec(nextSpec, `Loaded "${preset.label}"`);
+      const ok = get().commitSpec(nextSpec, `Loaded "${preset.label}"`, true);
       if (ok) {
-        set((s) => ({
-          selectedEntity: { kind: 'world', id: nextSpec.id },
-          cameraPresetRequest: { preset: 'vista', nonce: (s.cameraPresetRequest?.nonce ?? 0) + 1 },
-        }));
+        set({ selectedEntity: { kind: 'world', id: nextSpec.id } });
       }
     },
 
@@ -258,12 +304,9 @@ export const useWorldStore = create<WorldStoreState>((set, get) => {
         set({ statusNotice: { tone: 'error', text: `Failed to load project: ${msg}` } });
         return false;
       }
-      const ok = get().commitSpec(parsed.data, `Loaded "${parsed.data.name}"`);
+      const ok = get().commitSpec(parsed.data, `Loaded "${parsed.data.name}"`, true);
       if (ok) {
-        set((s) => ({
-          selectedEntity: { kind: 'world', id: parsed.data.id },
-          cameraPresetRequest: { preset: 'vista', nonce: (s.cameraPresetRequest?.nonce ?? 0) + 1 },
-        }));
+        set({ selectedEntity: { kind: 'world', id: parsed.data.id } });
       }
       return ok;
     },
@@ -393,3 +436,10 @@ export const useWorldStore = create<WorldStoreState>((set, get) => {
       })),
   };
 });
+
+/** The generated world, for components mounted only after the first generation has finished. */
+export function useGeneratedWorld(): GeneratedWorld {
+  const world = useWorldStore((s) => s.world);
+  if (!world) throw new Error('useGeneratedWorld requires a generated world');
+  return world;
+}

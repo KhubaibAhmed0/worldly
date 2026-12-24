@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { Lock, RefreshCw, Trash2, Unlock } from 'lucide-react';
 import {
   BIOME_IDS,
@@ -21,91 +21,8 @@ import {
   type RoadKind,
   type SettlementTier,
 } from '../../core';
-import { useWorldStore } from '../state/useWorldStore';
-
-interface SliderRowProps {
-  label: string;
-  value: number;
-  min: number;
-  max: number;
-  step: number;
-  display?: string;
-  disabled?: boolean;
-  commitOnRelease?: boolean;
-  onPreviewChange?: (value: number) => void;
-  onChange: (value: number) => void;
-}
-
-function SliderRow({
-  label,
-  value,
-  min,
-  max,
-  step,
-  display,
-  disabled,
-  commitOnRelease = false,
-  onPreviewChange,
-  onChange,
-}: SliderRowProps) {
-  const [draft, setDraft] = useState(value);
-  const [dragging, setDragging] = useState(false);
-
-  useEffect(() => {
-    if (!dragging) setDraft(value);
-  }, [value, dragging]);
-
-  const activeVal = commitOnRelease ? draft : value;
-
-  const commitDraft = (nextVal: number) => {
-    setDragging(false);
-    if (nextVal !== value) onChange(nextVal);
-  };
-
-  useEffect(() => {
-    if (!commitOnRelease || !dragging) return;
-    const handleGlobalPointerUp = () => {
-      commitDraft(draft);
-    };
-    window.addEventListener('pointerup', handleGlobalPointerUp);
-    return () => window.removeEventListener('pointerup', handleGlobalPointerUp);
-  }, [commitOnRelease, dragging, draft, value]);
-
-  return (
-    <label className="block space-y-1">
-      <div className="flex items-center justify-between text-[11px]">
-        <span className="text-zinc-400">{label}</span>
-        <span className="font-mono text-zinc-200">{display ?? activeVal.toFixed(2)}</span>
-      </div>
-      <input
-        type="range"
-        min={min}
-        max={max}
-        step={step}
-        value={activeVal}
-        disabled={disabled}
-        onPointerDown={() => commitOnRelease && setDragging(true)}
-        onChange={(e) => {
-          const next = Number(e.target.value);
-          if (commitOnRelease) {
-            setDraft(next);
-            onPreviewChange?.(next);
-            if (!dragging) onChange(next);
-          } else {
-            onChange(next);
-          }
-        }}
-        onKeyUp={(e) => {
-          if (commitOnRelease) commitDraft(Number((e.target as HTMLInputElement).value));
-        }}
-        onBlur={(e) => {
-          if (commitOnRelease && dragging) commitDraft(Number(e.target.value));
-        }}
-        className="w-full cursor-pointer disabled:opacity-40"
-      />
-    </label>
-  );
-}
+import { useGeneratedWorld, useWorldStore } from '../state/useWorldStore';
+import { ColorRow, SliderRow, TextRow } from './DraftInputs';
 
 function RegionInspector({ region }: { region: RegionSpec }) {
   const updateRegion = useWorldStore((s) => s.updateRegion);
@@ -176,16 +93,12 @@ function RegionInspector({ region }: { region: RegionSpec }) {
         </div>
       </div>
 
-      <label className="block space-y-1">
-        <span className="text-[11px] text-zinc-400">Name</span>
-        <input
-          type="text"
-          disabled={region.locked}
-          value={region.name}
-          onChange={(e) => updateRegion(region.id, { name: e.target.value })}
-          className="w-full rounded border border-zinc-800 bg-zinc-900 px-2 py-1 text-zinc-100 focus:border-amber-500 focus:outline-none disabled:opacity-40"
-        />
-      </label>
+      <TextRow
+        label="Name"
+        disabled={region.locked}
+        value={region.name}
+        onChange={(name) => updateRegion(region.id, { name })}
+      />
 
       <div className="grid grid-cols-2 gap-2">
         <label className="block space-y-1">
@@ -246,7 +159,7 @@ function RegionInspector({ region }: { region: RegionSpec }) {
         max={0.55}
         step={0.01}
         disabled={region.locked}
-        display={`${(region.elevationDelta ?? 0) >= 0 ? '+' : ''}${(region.elevationDelta ?? 0).toFixed(2)}`}
+        format={(v) => `${v >= 0 ? '+' : ''}${v.toFixed(2)}`}
         onChange={(v) => updateRegion(region.id, { elevationDelta: v })}
       />
 
@@ -344,7 +257,7 @@ function RegionInspector({ region }: { region: RegionSpec }) {
 
 export function InspectorPanel() {
   const spec = useWorldStore((s) => s.spec);
-  const world = useWorldStore((s) => s.world);
+  const world = useGeneratedWorld();
   const selectedEntity = useWorldStore((s) => s.selectedEntity);
   const commitSpec = useWorldStore((s) => s.commitSpec);
   const updateSettlement = useWorldStore((s) => s.updateSettlement);
@@ -422,18 +335,12 @@ export function InspectorPanel() {
               </div>
             </div>
 
-            <label className="block space-y-1">
-              <span className="text-[11px] text-zinc-400">Name</span>
-              <input
-                type="text"
-                disabled={selectedSettlement.locked}
-                value={selectedSettlement.name}
-                onChange={(e) =>
-                  updateSettlement(selectedSettlement.id, { name: e.target.value })
-                }
-                className="w-full rounded border border-zinc-800 bg-zinc-900 px-2 py-1 text-zinc-100 disabled:opacity-40"
-              />
-            </label>
+            <TextRow
+              label="Name"
+              disabled={selectedSettlement.locked}
+              value={selectedSettlement.name}
+              onChange={(name) => updateSettlement(selectedSettlement.id, { name })}
+            />
 
             <div className="grid grid-cols-2 gap-2">
               <label className="block space-y-1">
@@ -476,7 +383,7 @@ export function InspectorPanel() {
               min={20}
               max={180}
               step={5}
-              display={`${selectedSettlement.radiusMeters} m`}
+              format={(v) => `${v} m`}
               disabled={selectedSettlement.locked}
               onChange={(radiusMeters) =>
                 updateSettlement(selectedSettlement.id, { radiusMeters })
@@ -529,23 +436,19 @@ export function InspectorPanel() {
                 <Trash2 className="h-3.5 w-3.5" />
               </button>
             </div>
-            <label className="block space-y-1">
-              <span className="text-[11px] text-zinc-400">Name</span>
-              <input
-                type="text"
-                disabled={selectedRiver.locked}
-                value={selectedRiver.name}
-                onChange={(e) => updateRiver(selectedRiver.id, { name: e.target.value })}
-                className="w-full rounded border border-zinc-800 bg-zinc-900 px-2 py-1 text-zinc-100"
-              />
-            </label>
+            <TextRow
+              label="Name"
+              disabled={selectedRiver.locked}
+              value={selectedRiver.name}
+              onChange={(name) => updateRiver(selectedRiver.id, { name })}
+            />
             <SliderRow
               label="Channel Width"
               value={selectedRiver.widthMeters}
               min={4}
               max={50}
               step={1}
-              display={`${selectedRiver.widthMeters} m`}
+              format={(v) => `${v} m`}
               disabled={selectedRiver.locked}
               onChange={(widthMeters) => updateRiver(selectedRiver.id, { widthMeters })}
             />
@@ -555,7 +458,7 @@ export function InspectorPanel() {
               min={1}
               max={18}
               step={0.5}
-              display={`${selectedRiver.depthMeters.toFixed(1)} m`}
+              format={(v) => `${v.toFixed(1)} m`}
               disabled={selectedRiver.locked}
               onChange={(depthMeters) => updateRiver(selectedRiver.id, { depthMeters })}
             />
@@ -630,29 +533,18 @@ export function InspectorPanel() {
               <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
                 World Identity
               </div>
-              <label className="block space-y-1">
-                <span className="text-[11px] text-zinc-400">Project Name</span>
-                <input
-                  type="text"
-                  value={spec.name}
-                  onChange={(e) => {
-                    if (e.target.value.trim()) commitSpec({ ...spec, name: e.target.value });
-                  }}
-                  className="w-full rounded border border-zinc-800 bg-zinc-900 px-2 py-1 text-zinc-100 focus:border-amber-500 focus:outline-none"
-                />
-              </label>
+              <TextRow
+                label="Project Name"
+                value={spec.name}
+                onChange={(name) => commitSpec({ ...spec, name })}
+              />
 
-              <label className="block space-y-1">
-                <span className="text-[11px] text-zinc-400">Deterministic Seed</span>
-                <input
-                  type="text"
-                  value={spec.seed}
-                  onChange={(e) => {
-                    if (e.target.value.trim()) commitSpec({ ...spec, seed: e.target.value });
-                  }}
-                  className="w-full rounded border border-zinc-800 bg-zinc-900 px-2 py-1 font-mono text-zinc-100 focus:border-amber-500 focus:outline-none"
-                />
-              </label>
+              <TextRow
+                label="Deterministic Seed"
+                mono
+                value={spec.seed}
+                onChange={(seed) => commitSpec({ ...spec, seed })}
+              />
             </section>
 
             <section className="space-y-3 border-t border-zinc-800 pt-4">
@@ -762,11 +654,9 @@ export function InspectorPanel() {
                   min={WORLD_SIZE_MIN_METERS}
                   max={WORLD_SIZE_MAX_METERS}
                   step={WORLD_SIZE_STEP_METERS}
-                  commitOnRelease
-                  display={`${shownSize} m · ${shownMetrics.tierLabel}`}
-                  onPreviewChange={(v) => setPreviewSizeMeters(v)}
+                  format={(v) => `${v} m · ${computeWorldScaleMetrics(v).tierLabel}`}
+                  onPreviewChange={setPreviewSizeMeters}
                   onChange={(sizeMeters) => {
-                    setPreviewSizeMeters(null);
                     commitSpec(
                       { ...spec, dimensions: { ...spec.dimensions, sizeMeters } },
                       `World size set to ${sizeMeters}×${sizeMeters} m (${computeWorldScaleMetrics(sizeMeters).tierLabel})`,
@@ -833,7 +723,7 @@ export function InspectorPanel() {
                 min={100}
                 max={700}
                 step={10}
-                display={`${spec.dimensions.maxElevationMeters} m`}
+                format={(v) => `${v} m`}
                 onChange={(maxElevationMeters) =>
                   commitSpec({ ...spec, dimensions: { ...spec.dimensions, maxElevationMeters } })
                 }
@@ -846,7 +736,7 @@ export function InspectorPanel() {
                   min={0.04}
                   max={0.48}
                   step={0.01}
-                  display={`${(spec.dimensions.seaLevelNormalized * 100).toFixed(0)}%`}
+                  format={(v) => `${(v * 100).toFixed(0)}%`}
                   onChange={(seaLevelNormalized) =>
                     commitSpec({ ...spec, dimensions: { ...spec.dimensions, seaLevelNormalized } })
                   }
@@ -884,7 +774,7 @@ export function InspectorPanel() {
                 min={0}
                 max={40}
                 step={1}
-                display={String(spec.geography.erosionIterations)}
+                format={String}
                 onChange={(erosionIterations) =>
                   commitSpec({ ...spec, geography: { ...spec.geography, erosionIterations } })
                 }
@@ -915,7 +805,7 @@ export function InspectorPanel() {
                 min={0}
                 max={1}
                 step={0.02}
-                display={`${(spec.geography.snowCoverage * 100).toFixed(0)}%`}
+                format={(v) => `${(v * 100).toFixed(0)}%`}
                 onChange={(snowCoverage) =>
                   commitSpec({ ...spec, geography: { ...spec.geography, snowCoverage } })
                 }
@@ -932,7 +822,7 @@ export function InspectorPanel() {
                 min={0}
                 max={360}
                 step={5}
-                display={`${spec.environment.sunAzimuthDeg}°`}
+                format={(v) => `${v}°`}
                 onChange={(sunAzimuthDeg) =>
                   commitSpec({
                     ...spec,
@@ -946,7 +836,7 @@ export function InspectorPanel() {
                 min={8}
                 max={80}
                 step={2}
-                display={`${spec.environment.sunElevationDeg}°`}
+                format={(v) => `${v}°`}
                 onChange={(sunElevationDeg) =>
                   commitSpec({
                     ...spec,
@@ -960,7 +850,7 @@ export function InspectorPanel() {
                 min={0.00005}
                 max={0.0008}
                 step={0.00002}
-                display={`${(spec.environment.fogDensity * 10000).toFixed(1)}`}
+                format={(v) => (v * 10000).toFixed(1)}
                 onChange={(fogDensity) =>
                   commitSpec({
                     ...spec,
@@ -969,20 +859,13 @@ export function InspectorPanel() {
                 }
               />
               {spec.geography.waterEnabled && (
-                <label className="flex items-center justify-between pt-1">
-                  <span className="text-[11px] text-zinc-400">Water Tint</span>
-                  <input
-                    type="color"
-                    value={spec.environment.waterTintHex}
-                    onChange={(e) =>
-                      commitSpec({
-                        ...spec,
-                        environment: { ...spec.environment, waterTintHex: e.target.value },
-                      })
-                    }
-                    className="h-6 w-12 cursor-pointer rounded border border-zinc-700 bg-zinc-900"
-                  />
-                </label>
+                <ColorRow
+                  label="Water Tint"
+                  value={spec.environment.waterTintHex}
+                  onChange={(waterTintHex) =>
+                    commitSpec({ ...spec, environment: { ...spec.environment, waterTintHex } })
+                  }
+                />
               )}
             </section>
           </>

@@ -18,7 +18,7 @@ import {
   type QualityProfile,
   type ViewportMode,
 } from '../../core';
-import { useWorldStore } from '../state/useWorldStore';
+import { useGeneratedWorld, useWorldStore } from '../state/useWorldStore';
 
 const VIEW_MODES: readonly { id: ViewportMode; label: string }[] = [
   { id: 'shaded', label: 'Shaded' },
@@ -37,7 +37,7 @@ export function TopBar() {
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const spec = useWorldStore((s) => s.spec);
-  const world = useWorldStore((s) => s.world);
+  const world = useGeneratedWorld();
   const pastCount = useWorldStore((s) => s.past.length);
   const futureCount = useWorldStore((s) => s.future.length);
   const wireframe = useWorldStore((s) => s.wireframe);

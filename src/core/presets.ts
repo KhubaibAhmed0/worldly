@@ -2,28 +2,211 @@ import { GENERATOR_VERSION, SCHEMA_VERSION, type WorldSpec } from './schema';
 
 const INITIAL_TIMESTAMP = '2026-01-01T00:00:00.000Z';
 
+export function createAlpineValleySpec(): WorldSpec {
+  return {
+    schemaVersion: SCHEMA_VERSION,
+    generatorVersion: GENERATOR_VERSION,
+    id: 'bench_alpine_valley',
+    name: 'Alpine Mountain Valley',
+    seed: 'alpine-spire-77',
+    createdAt: INITIAL_TIMESTAMP,
+    updatedAt: INITIAL_TIMESTAMP,
+    dimensions: {
+      sizeMeters: 1280,
+      resolution: 257,
+      maxElevationMeters: 420,
+      seaLevelNormalized: 0.16,
+    },
+    geography: {
+      category: 'alpine',
+      archetype: 'valley',
+      mountainStyle: 'sharp_peaks',
+      mountainIntensity: 0.86,
+      roughness: 0.56,
+      noiseFrequency: 2.3,
+      octaves: 6,
+      erosionIterations: 14,
+      surfaceDetail: 0.72,
+      materialVariation: 0.65,
+      snowCoverage: 0.64,
+      waterEnabled: true,
+      moistureBias: 0.12,
+      temperatureBias: -0.14,
+    },
+    regions: [],
+    rivers: [],
+    settlements: [],
+    roads: [],
+    environment: {
+      sunAzimuthDeg: 132,
+      sunElevationDeg: 38,
+      fogDensity: 0.00028,
+      waterTintHex: '#15a6e0',
+    },
+  };
+}
+
+export function createTemperateValleySpec(): WorldSpec {
+  return {
+    schemaVersion: SCHEMA_VERSION,
+    generatorVersion: GENERATOR_VERSION,
+    id: 'bench_temperate_rolling',
+    name: 'Temperate Rolling Landscape',
+    seed: 'emerald-glen-24',
+    createdAt: INITIAL_TIMESTAMP,
+    updatedAt: INITIAL_TIMESTAMP,
+    dimensions: {
+      sizeMeters: 1280,
+      resolution: 257,
+      maxElevationMeters: 340,
+      seaLevelNormalized: 0.14,
+    },
+    geography: {
+      category: 'temperate',
+      archetype: 'valley',
+      mountainStyle: 'layered_ridges',
+      mountainIntensity: 0.68,
+      roughness: 0.46,
+      noiseFrequency: 2.1,
+      octaves: 5,
+      erosionIterations: 12,
+      surfaceDetail: 0.62,
+      materialVariation: 0.68,
+      snowCoverage: 0.44,
+      waterEnabled: true,
+      moistureBias: 0.18,
+      temperatureBias: 0.1,
+    },
+    regions: [],
+    rivers: [],
+    settlements: [],
+    roads: [],
+    environment: {
+      sunAzimuthDeg: 118,
+      sunElevationDeg: 44,
+      fogDensity: 0.00024,
+      waterTintHex: '#18b5c8',
+    },
+  };
+}
+
+export function createDesertCanyonSpec(): WorldSpec {
+  return {
+    schemaVersion: SCHEMA_VERSION,
+    generatorVersion: GENERATOR_VERSION,
+    id: 'bench_desert_canyon',
+    name: 'Desert Canyon',
+    seed: 'redrock-mesa-88',
+    createdAt: INITIAL_TIMESTAMP,
+    updatedAt: INITIAL_TIMESTAMP,
+    dimensions: {
+      sizeMeters: 1280,
+      resolution: 257,
+      maxElevationMeters: 310,
+      seaLevelNormalized: 0.06,
+    },
+    geography: {
+      category: 'desert',
+      archetype: 'continent',
+      mountainStyle: 'mesas',
+      mountainIntensity: 0.82,
+      roughness: 0.54,
+      noiseFrequency: 2.0,
+      octaves: 5,
+      erosionIterations: 16,
+      surfaceDetail: 0.78,
+      materialVariation: 0.74,
+      snowCoverage: 0.0,
+      waterEnabled: false,
+      moistureBias: -0.42,
+      temperatureBias: 0.42,
+    },
+    regions: [],
+    rivers: [],
+    settlements: [],
+    roads: [],
+    environment: {
+      sunAzimuthDeg: 145,
+      sunElevationDeg: 34,
+      fogDensity: 0.00026,
+      waterTintHex: '#1d7a8a',
+    },
+  };
+}
+
+export function createTropicalMountainsSpec(): WorldSpec {
+  return {
+    schemaVersion: SCHEMA_VERSION,
+    generatorVersion: GENERATOR_VERSION,
+    id: 'bench_tropical_mountains',
+    name: 'Tropical Mountainous Landscape',
+    seed: 'jade-karst-55',
+    createdAt: INITIAL_TIMESTAMP,
+    updatedAt: INITIAL_TIMESTAMP,
+    dimensions: {
+      sizeMeters: 1280,
+      resolution: 257,
+      maxElevationMeters: 380,
+      seaLevelNormalized: 0.2,
+    },
+    geography: {
+      category: 'tropical',
+      archetype: 'valley',
+      mountainStyle: 'eroded_peaks',
+      mountainIntensity: 0.88,
+      roughness: 0.62,
+      noiseFrequency: 2.5,
+      octaves: 6,
+      erosionIterations: 14,
+      surfaceDetail: 0.75,
+      materialVariation: 0.72,
+      snowCoverage: 0.0,
+      waterEnabled: true,
+      moistureBias: 0.36,
+      temperatureBias: 0.32,
+    },
+    regions: [],
+    rivers: [],
+    settlements: [],
+    roads: [],
+    environment: {
+      sunAzimuthDeg: 125,
+      sunElevationDeg: 46,
+      fogDensity: 0.00026,
+      waterTintHex: '#15c6d4',
+    },
+  };
+}
+
 export function createMedievalIslandSpec(): WorldSpec {
   return {
     schemaVersion: SCHEMA_VERSION,
     generatorVersion: GENERATOR_VERSION,
     id: 'world_medieval_island',
-    name: 'Aurelia — Medieval Fantasy Island',
+    name: 'Aurelia — Fantasy Island',
     seed: 'aurelia-42',
     createdAt: INITIAL_TIMESTAMP,
     updatedAt: INITIAL_TIMESTAMP,
     dimensions: {
       sizeMeters: 1024,
       resolution: 257,
-      maxElevationMeters: 240,
+      maxElevationMeters: 280,
       seaLevelNormalized: 0.22,
     },
     geography: {
+      category: 'island',
       archetype: 'island',
-      roughness: 0.56,
-      noiseFrequency: 2.6,
+      mountainStyle: 'sharp_peaks',
+      mountainIntensity: 0.75,
+      roughness: 0.54,
+      noiseFrequency: 2.4,
       octaves: 5,
-      erosionIterations: 8,
-      moistureBias: 0.08,
+      erosionIterations: 12,
+      surfaceDetail: 0.68,
+      materialVariation: 0.65,
+      snowCoverage: 0.48,
+      waterEnabled: true,
+      moistureBias: 0.1,
       temperatureBias: 0.0,
     },
     regions: [
@@ -31,8 +214,8 @@ export function createMedievalIslandSpec(): WorldSpec {
         id: 'reg_north_mountains',
         name: 'Northern Frostspine Range',
         kind: 'mountain_range',
-        shape: { type: 'circle', cx: 0.5, cz: 0.22, radius: 0.28, falloff: 0.55 },
-        elevationDelta: 0.34,
+        shape: { type: 'circle', cx: 0.5, cz: 0.24, radius: 0.28, falloff: 0.55 },
+        elevationDelta: 0.28,
         vegetationDensity: 0.15,
         locked: false,
       },
@@ -43,7 +226,7 @@ export function createMedievalIslandSpec(): WorldSpec {
         shape: { type: 'circle', cx: 0.72, cz: 0.52, radius: 0.24, falloff: 0.5 },
         elevationDelta: 0.04,
         biomeOverride: 'forest',
-        vegetationDensity: 0.85,
+        vegetationDensity: 0.88,
         locked: false,
       },
       {
@@ -51,7 +234,7 @@ export function createMedievalIslandSpec(): WorldSpec {
         name: 'Central River Valley',
         kind: 'valley',
         shape: { type: 'rect', minX: 0.36, minZ: 0.34, maxX: 0.62, maxZ: 0.72, falloff: 0.45 },
-        elevationDelta: -0.1,
+        elevationDelta: -0.09,
         vegetationDensity: 0.45,
         locked: false,
       },
@@ -60,7 +243,7 @@ export function createMedievalIslandSpec(): WorldSpec {
       {
         id: 'riv_silverflow',
         name: 'Silverflow River',
-        source: { x: 0.48, z: 0.27 },
+        source: { x: 0.48, z: 0.28 },
         target: { x: 0.51, z: 0.82 },
         widthMeters: 16,
         depthMeters: 5,
@@ -135,129 +318,9 @@ export function createMedievalIslandSpec(): WorldSpec {
     ],
     environment: {
       sunAzimuthDeg: 135,
-      sunElevationDeg: 38,
-      fogDensity: 0.00045,
-      waterTintHex: '#1d5d7a',
-    },
-  };
-}
-
-export function createAlpineValleySpec(): WorldSpec {
-  return {
-    schemaVersion: SCHEMA_VERSION,
-    generatorVersion: GENERATOR_VERSION,
-    id: 'world_alpine_valley',
-    name: 'Valdoria — Alpine Basin',
-    seed: 'valdoria-99',
-    createdAt: INITIAL_TIMESTAMP,
-    updatedAt: INITIAL_TIMESTAMP,
-    dimensions: {
-      sizeMeters: 1024,
-      resolution: 257,
-      maxElevationMeters: 340,
-      seaLevelNormalized: 0.16,
-    },
-    geography: {
-      archetype: 'valley',
-      roughness: 0.65,
-      noiseFrequency: 2.9,
-      octaves: 6,
-      erosionIterations: 10,
-      moistureBias: 0.05,
-      temperatureBias: -0.22,
-    },
-    regions: [
-      {
-        id: 'reg_lake_core',
-        name: 'Mirror Tarn Basin',
-        kind: 'lake_basin',
-        shape: { type: 'circle', cx: 0.5, cz: 0.52, radius: 0.2, falloff: 0.6 },
-        elevationDelta: -0.24,
-        locked: false,
-      },
-      {
-        id: 'reg_alpine_forest',
-        name: 'Spruce Timberline',
-        kind: 'forest',
-        shape: { type: 'circle', cx: 0.35, cz: 0.6, radius: 0.22, falloff: 0.5 },
-        biomeOverride: 'forest',
-        vegetationDensity: 0.75,
-        locked: false,
-      },
-    ],
-    rivers: [],
-    settlements: [
-      {
-        id: 'set_tarnwatch',
-        name: 'Tarnwatch',
-        tier: 'town',
-        position: { x: 0.44, z: 0.64 },
-        radiusMeters: 60,
-        fortified: true,
-        locked: false,
-      },
-    ],
-    roads: [],
-    environment: {
-      sunAzimuthDeg: 210,
-      sunElevationDeg: 30,
-      fogDensity: 0.00055,
-      waterTintHex: '#1b4f6e',
-    },
-  };
-}
-
-export function createArchipelagoSpec(): WorldSpec {
-  return {
-    schemaVersion: SCHEMA_VERSION,
-    generatorVersion: GENERATOR_VERSION,
-    id: 'world_archipelago',
-    name: 'Shattered Isles',
-    seed: 'sunken-77',
-    createdAt: INITIAL_TIMESTAMP,
-    updatedAt: INITIAL_TIMESTAMP,
-    dimensions: {
-      sizeMeters: 1536,
-      resolution: 257,
-      maxElevationMeters: 200,
-      seaLevelNormalized: 0.31,
-    },
-    geography: {
-      archetype: 'archipelago',
-      roughness: 0.58,
-      noiseFrequency: 3.8,
-      octaves: 5,
-      erosionIterations: 6,
-      moistureBias: 0.14,
-      temperatureBias: 0.15,
-    },
-    regions: [
-      {
-        id: 'reg_volcanic_spire',
-        name: 'Cinder Peak',
-        kind: 'mountain_range',
-        shape: { type: 'circle', cx: 0.62, cz: 0.38, radius: 0.19, falloff: 0.55 },
-        elevationDelta: 0.32,
-        locked: false,
-      },
-      {
-        id: 'reg_dune_atoll',
-        name: 'Sunbaked Atoll',
-        kind: 'desert',
-        shape: { type: 'circle', cx: 0.32, cz: 0.68, radius: 0.18, falloff: 0.5 },
-        elevationDelta: 0.14,
-        biomeOverride: 'desert',
-        locked: false,
-      },
-    ],
-    rivers: [],
-    settlements: [],
-    roads: [],
-    environment: {
-      sunAzimuthDeg: 115,
-      sunElevationDeg: 48,
-      fogDensity: 0.00035,
-      waterTintHex: '#14728a',
+      sunElevationDeg: 40,
+      fogDensity: 0.00028,
+      waterTintHex: '#15a4d6',
     },
   };
 }
@@ -269,7 +332,9 @@ export interface WorldPreset {
 }
 
 export const WORLD_PRESETS: readonly WorldPreset[] = [
-  { id: 'medieval_island', label: 'Medieval Fantasy Island', create: createMedievalIslandSpec },
-  { id: 'alpine_valley', label: 'Alpine Basin', create: createAlpineValleySpec },
-  { id: 'archipelago', label: 'Shattered Archipelago', create: createArchipelagoSpec },
+  { id: 'alpine_valley', label: 'Alpine Mountain Valley', create: createAlpineValleySpec },
+  { id: 'temperate_valley', label: 'Temperate Rolling Landscape', create: createTemperateValleySpec },
+  { id: 'desert_canyon', label: 'Desert Canyon (Dry)', create: createDesertCanyonSpec },
+  { id: 'tropical_mountains', label: 'Tropical Mountains', create: createTropicalMountainsSpec },
+  { id: 'medieval_island', label: 'Aurelia — Fantasy Island', create: createMedievalIslandSpec },
 ];

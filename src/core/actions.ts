@@ -51,10 +51,17 @@ function applySingleAction(
         return { ok: true, summary: `Updated terrain elevation for region "${region.name}"` };
       }
 
+      if (patch.category !== undefined) draft.geography.category = patch.category;
       if (patch.archetype !== undefined) draft.geography.archetype = patch.archetype;
+      if (patch.mountainStyle !== undefined) draft.geography.mountainStyle = patch.mountainStyle;
+      if (patch.mountainIntensity !== undefined) draft.geography.mountainIntensity = patch.mountainIntensity;
       if (patch.roughness !== undefined) draft.geography.roughness = patch.roughness;
       if (patch.noiseFrequency !== undefined) draft.geography.noiseFrequency = patch.noiseFrequency;
       if (patch.octaves !== undefined) draft.geography.octaves = patch.octaves;
+      if (patch.surfaceDetail !== undefined) draft.geography.surfaceDetail = patch.surfaceDetail;
+      if (patch.materialVariation !== undefined) draft.geography.materialVariation = patch.materialVariation;
+      if (patch.snowCoverage !== undefined) draft.geography.snowCoverage = patch.snowCoverage;
+      if (patch.waterEnabled !== undefined) draft.geography.waterEnabled = patch.waterEnabled;
       if (patch.seaLevelNormalized !== undefined) {
         draft.dimensions.seaLevelNormalized = patch.seaLevelNormalized;
       }

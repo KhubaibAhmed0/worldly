@@ -2,20 +2,25 @@ import { create } from 'zustand';
 import {
   WORLD_PRESETS,
   applyWorldActionBatch,
-  createMedievalIslandSpec,
+  createAlpineValleySpec,
   parseWorldSpecJson,
   serializeWorldSpec,
   validateWorldSpec,
+  type CameraPreset,
   type GeneratedWorld,
+  type QualityProfile,
   type RegionKind,
   type RegionSpec,
+  type RiverSpec,
+  type RoadSpec,
   type SelectedEntity,
+  type SettlementSpec,
   type ViewportMode,
   type WorldSpec,
 } from '../../core';
 import { generateWorld, generateWorldAsync } from '../../generation';
 
-const STORAGE_KEY = 'worldforge.currentSpec.v1';
+const STORAGE_KEY = 'worldforge.currentSpec.v2';
 const MAX_HISTORY = 50;
 
 export interface TerrainSample {
@@ -44,11 +49,12 @@ interface WorldStoreState {
   wireframe: boolean;
   showRegionOverlays: boolean;
   viewMode: ViewportMode;
+  qualityProfile: QualityProfile;
   isGenerating: boolean;
   hoverSample: TerrainSample | null;
   statusNotice: StatusNotice | null;
   focusRequest: { nx: number; nz: number; nonce: number } | null;
-  resetCameraNonce: number;
+  cameraPresetRequest: { preset: CameraPreset; nonce: number } | null;
 
   commitSpec: (nextSpec: WorldSpec, notice?: string) => boolean;
   dispatchActions: (actions: readonly unknown[]) => boolean;
@@ -61,15 +67,21 @@ interface WorldStoreState {
   exportSpecToJson: () => string;
   addRegion: (kind: RegionKind) => void;
   updateRegion: (id: string, patch: Partial<RegionSpec>) => void;
+  addSettlement: (tier: SettlementSpec['tier']) => void;
+  updateSettlement: (id: string, patch: Partial<SettlementSpec>) => void;
+  addRiver: () => void;
+  updateRiver: (id: string, patch: Partial<RiverSpec>) => void;
+  updateRoad: (id: string, patch: Partial<RoadSpec>) => void;
   deleteSelectedEntity: () => void;
   setSelectedEntity: (entity: SelectedEntity) => void;
   setWireframe: (wireframe: boolean) => void;
   setShowRegionOverlays: (show: boolean) => void;
   setViewMode: (mode: ViewportMode) => void;
+  setQualityProfile: (profile: QualityProfile) => void;
   setHoverSample: (sample: TerrainSample | null) => void;
   clearNotice: () => void;
   requestFocusOnNormalized: (nx: number, nz: number) => void;
-  requestCameraReset: () => void;
+  requestCameraPreset: (preset: CameraPreset) => void;
 }
 
 function loadInitialSpec(): WorldSpec {
@@ -84,7 +96,7 @@ function loadInitialSpec(): WorldSpec {
   } catch {
     // Fall back cleanly if storage is unavailable
   }
-  return createMedievalIslandSpec();
+  return createAlpineValleySpec();
 }
 
 function persistSpecDraft(spec: WorldSpec): void {
@@ -130,13 +142,14 @@ export const useWorldStore = create<WorldStoreState>((set, get) => {
     future: [],
     selectedEntity: { kind: 'world', id: initialSpec.id },
     wireframe: false,
-    showRegionOverlays: true,
+    showRegionOverlays: false,
     viewMode: 'shaded',
+    qualityProfile: 'balanced',
     isGenerating: false,
     hoverSample: null,
     statusNotice: null,
     focusRequest: null,
-    resetCameraNonce: 0,
+    cameraPresetRequest: null,
 
     commitSpec: (candidate, notice) => {
       const stamped: WorldSpec = { ...candidate, updatedAt: new Date().toISOString() };
@@ -217,11 +230,11 @@ export const useWorldStore = create<WorldStoreState>((set, get) => {
       const preset = WORLD_PRESETS.find((p) => p.id === presetId);
       if (!preset) return;
       const nextSpec = preset.create();
-      const ok = get().commitSpec(nextSpec, `Loaded preset "${preset.label}"`);
+      const ok = get().commitSpec(nextSpec, `Loaded "${preset.label}"`);
       if (ok) {
         set((s) => ({
           selectedEntity: { kind: 'world', id: nextSpec.id },
-          resetCameraNonce: s.resetCameraNonce + 1,
+          cameraPresetRequest: { preset: 'vista', nonce: (s.cameraPresetRequest?.nonce ?? 0) + 1 },
         }));
       }
     },
@@ -249,7 +262,7 @@ export const useWorldStore = create<WorldStoreState>((set, get) => {
       if (ok) {
         set((s) => ({
           selectedEntity: { kind: 'world', id: parsed.data.id },
-          resetCameraNonce: s.resetCameraNonce + 1,
+          cameraPresetRequest: { preset: 'vista', nonce: (s.cameraPresetRequest?.nonce ?? 0) + 1 },
         }));
       }
       return ok;
@@ -265,14 +278,14 @@ export const useWorldStore = create<WorldStoreState>((set, get) => {
         RegionKind,
         { label: string; delta: number; biome?: RegionSpec['biomeOverride'] }
       > = {
-        mountain_range: { label: 'Mountain Range', delta: 0.28 },
-        forest: { label: 'Woodland', delta: 0.03, biome: 'forest' },
-        valley: { label: 'River Valley', delta: -0.14 },
-        plains: { label: 'Open Plains', delta: 0.02, biome: 'plains' },
-        desert: { label: 'Arid Basin', delta: 0.05, biome: 'desert' },
-        tundra: { label: 'Frozen Steppe', delta: 0.08, biome: 'tundra' },
+        mountain_range: { label: 'Mountain Range', delta: 0.24 },
+        forest: { label: 'Woodland', delta: 0.02, biome: 'forest' },
+        valley: { label: 'Valley Basin', delta: -0.14 },
+        plains: { label: 'Meadow', delta: 0.01, biome: 'plains' },
+        desert: { label: 'Sandstone Mesa', delta: 0.08, biome: 'desert' },
+        tundra: { label: 'Alpine Heath', delta: 0.08, biome: 'tundra' },
         coast: { label: 'Coastal Shelf', delta: -0.06, biome: 'beach' },
-        lake_basin: { label: 'Lake Basin', delta: -0.24 },
+        lake_basin: { label: 'Lake Basin', delta: -0.18 },
       };
       const cfg = defaults[kind];
       const region: RegionSpec = {
@@ -287,7 +300,7 @@ export const useWorldStore = create<WorldStoreState>((set, get) => {
       };
 
       if (dispatchActions([{ type: 'CREATE_REGION', region }])) {
-        set({ selectedEntity: { kind: 'region', id } });
+        set({ selectedEntity: { kind: 'region', id }, showRegionOverlays: true });
       }
     },
 
@@ -295,6 +308,59 @@ export const useWorldStore = create<WorldStoreState>((set, get) => {
       const { spec, commitSpec } = get();
       const nextRegions = spec.regions.map((r) => (r.id === id ? { ...r, ...patch } : r));
       commitSpec({ ...spec, regions: nextRegions });
+    },
+
+    addSettlement: (tier) => {
+      const { spec, dispatchActions } = get();
+      const suffix = (spec.settlements.length + 1).toString().padStart(2, '0');
+      const id = `set_${tier}_${suffix}_${Date.now().toString(36).slice(-4)}`;
+      const settlement: SettlementSpec = {
+        id,
+        name: `${tier.charAt(0).toUpperCase() + tier.slice(1)} ${suffix}`,
+        tier,
+        position: { x: 0.5, z: 0.5 },
+        radiusMeters: tier === 'capital' ? 95 : tier === 'town' ? 65 : tier === 'village' ? 42 : 28,
+        fortified: tier === 'capital',
+        locked: false,
+      };
+      if (dispatchActions([{ type: 'PLACE_SETTLEMENT', settlement }])) {
+        set({ selectedEntity: { kind: 'settlement', id } });
+      }
+    },
+
+    updateSettlement: (id, patch) => {
+      const { spec, commitSpec } = get();
+      const nextSettlements = spec.settlements.map((s) => (s.id === id ? { ...s, ...patch } : s));
+      commitSpec({ ...spec, settlements: nextSettlements });
+    },
+
+    addRiver: () => {
+      const { spec, dispatchActions } = get();
+      const suffix = (spec.rivers.length + 1).toString().padStart(2, '0');
+      const id = `riv_${suffix}_${Date.now().toString(36).slice(-4)}`;
+      const river: RiverSpec = {
+        id,
+        name: `River ${suffix}`,
+        source: { x: 0.55, z: 0.3 },
+        widthMeters: 16,
+        depthMeters: 4.5,
+        locked: false,
+      };
+      if (dispatchActions([{ type: 'CREATE_RIVER', river }])) {
+        set({ selectedEntity: { kind: 'river', id } });
+      }
+    },
+
+    updateRiver: (id, patch) => {
+      const { spec, commitSpec } = get();
+      const nextRivers = spec.rivers.map((r) => (r.id === id ? { ...r, ...patch } : r));
+      commitSpec({ ...spec, rivers: nextRivers });
+    },
+
+    updateRoad: (id, patch) => {
+      const { spec, commitSpec } = get();
+      const nextRoads = spec.roads.map((r) => (r.id === id ? { ...r, ...patch } : r));
+      commitSpec({ ...spec, roads: nextRoads });
     },
 
     deleteSelectedEntity: () => {
@@ -316,10 +382,14 @@ export const useWorldStore = create<WorldStoreState>((set, get) => {
     setWireframe: (wireframe) => set({ wireframe }),
     setShowRegionOverlays: (showRegionOverlays) => set({ showRegionOverlays }),
     setViewMode: (viewMode) => set({ viewMode }),
+    setQualityProfile: (qualityProfile) => set({ qualityProfile }),
     setHoverSample: (hoverSample) => set({ hoverSample }),
     clearNotice: () => set({ statusNotice: null }),
     requestFocusOnNormalized: (nx, nz) =>
       set((s) => ({ focusRequest: { nx, nz, nonce: (s.focusRequest?.nonce ?? 0) + 1 } })),
-    requestCameraReset: () => set((s) => ({ resetCameraNonce: s.resetCameraNonce + 1 })),
+    requestCameraPreset: (preset) =>
+      set((s) => ({
+        cameraPresetRequest: { preset, nonce: (s.cameraPresetRequest?.nonce ?? 0) + 1 },
+      })),
   };
 });

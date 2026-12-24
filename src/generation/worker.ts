@@ -22,6 +22,7 @@ workerScope.onmessage = (event: MessageEvent<WorkerRequestMessage>) => {
   try {
     const world = generateWorld(spec);
     const t = world.terrain;
+    const s = world.scatter;
     const transferables: Transferable[] = [
       t.heights.buffer,
       t.slopes.buffer,
@@ -31,6 +32,12 @@ workerScope.onmessage = (event: MessageEvent<WorkerRequestMessage>) => {
       t.moisture.buffer,
       t.temperature.buffer,
       t.biomes.buffer,
+      s.kinds.buffer,
+      s.nx.buffer,
+      s.nz.buffer,
+      s.yNorm.buffer,
+      s.scale.buffer,
+      s.rotationY.buffer,
     ];
     workerScope.postMessage({ requestId, ok: true, world }, transferables);
   } catch (err) {

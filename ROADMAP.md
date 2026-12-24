@@ -16,13 +16,14 @@
 - Priority-flood depression filling for above-sea-level inland lakes + D8 flow accumulation + climate moisture/temperature fields.
 - Dedicated biome assignment module, elevated inland lake 3D rendering, Shaded/Elevation/Moisture/Slope analysis view modes, multi-type region creation, and per-region regeneration.
 
-## Phase 3: World Architecture — **Next**
-- Downhill river path generation, terrain carving, and river ribbon geometry.
-- Terrain-aware settlement placement with flattening pads and procedural building footprints.
-- Least-cost A* road networks connecting settlements.
-- Biome/slope/exclusion-aware instanced vegetation (`InstancedMesh`).
+## Phase 3: World Architecture — **Completed**
+- Downhill river tracing, terrain carving, and glossy water ribbon geometry.
+- Terrain-aware settlement placement with auto-relocation from water/cliffs, terraced plateaus, and procedural instanced medieval keeps, watchtowers, curtain walls, halls, cottages, and barns.
+- Least-cost A* road pathfinding connecting settlements with slope/water/river cost modeling and terrain-hugging stone/dirt ribbons.
+- Deterministic biome/slope/exclusion-constrained instanced pine, oak, bush, and rock scatter.
+- Visual renderer upgrade: sunlit atmospheric sky dome, procedural micro-detail terrain texture, wave-bumped water, and sharper shadows.
 
-## Phase 4: AI Integration — **Planned**
+## Phase 4: AI Integration — **Next**
 - Provider-independent AI layer prioritizing OpenRouter `:free` models (e.g., DeepSeek) + Gemini + offline rule fallback.
 - Natural-language → `WorldSpec` generation and semantic editing via `WorldAction[]`.
 - Selective dirty-region regeneration preserving locked entities + change summaries.

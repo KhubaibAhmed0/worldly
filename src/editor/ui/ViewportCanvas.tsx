@@ -13,11 +13,12 @@ export function ViewportCanvas() {
   const wireframe = useWorldStore((s) => s.wireframe);
   const showRegionOverlays = useWorldStore((s) => s.showRegionOverlays);
   const viewMode = useWorldStore((s) => s.viewMode);
+  const qualityProfile = useWorldStore((s) => s.qualityProfile);
   const isGenerating = useWorldStore((s) => s.isGenerating);
   const hoverSample = useWorldStore((s) => s.hoverSample);
   const statusNotice = useWorldStore((s) => s.statusNotice);
   const focusRequest = useWorldStore((s) => s.focusRequest);
-  const resetCameraNonce = useWorldStore((s) => s.resetCameraNonce);
+  const cameraPresetRequest = useWorldStore((s) => s.cameraPresetRequest);
 
   const setHoverSample = useWorldStore((s) => s.setHoverSample);
   const setSelectedEntity = useWorldStore((s) => s.setSelectedEntity);
@@ -33,9 +34,10 @@ export function ViewportCanvas() {
     });
     controllerRef.current = controller;
     const state = useWorldStore.getState();
+    controller.setQualityProfile(state.qualityProfile);
     controller.setViewMode(state.viewMode);
+    controller.setShowOverlays(state.showRegionOverlays);
     controller.setWorld(state.spec, state.world, state.selectedEntity);
-    controller.resetCamera();
 
     return () => {
       controller.dispose();
@@ -64,16 +66,20 @@ export function ViewportCanvas() {
   }, [viewMode]);
 
   useEffect(() => {
+    controllerRef.current?.setQualityProfile(qualityProfile);
+  }, [qualityProfile]);
+
+  useEffect(() => {
     if (focusRequest) {
       controllerRef.current?.focusNormalizedPoint(focusRequest.nx, focusRequest.nz);
     }
   }, [focusRequest]);
 
   useEffect(() => {
-    if (resetCameraNonce > 0) {
-      controllerRef.current?.resetCamera();
+    if (cameraPresetRequest) {
+      controllerRef.current?.applyCameraPreset(cameraPresetRequest.preset);
     }
-  }, [resetCameraNonce]);
+  }, [cameraPresetRequest]);
 
   return (
     <main className="relative flex flex-1 flex-col overflow-hidden bg-zinc-950">
@@ -130,7 +136,13 @@ export function ViewportCanvas() {
           )}
         </div>
         <div className="hidden lg:flex shrink-0 items-center gap-3 whitespace-nowrap text-zinc-500">
-          <span>{world.stats.triangleCount.toLocaleString()} tris</span>
+          <span>
+            {world.terrain.sizeMeters}m ({world.stats.worldAreaKm2.toFixed(2)} km²)
+          </span>
+          <span className="text-emerald-400/90">{world.stats.geoRegionCount} regions</span>
+          {world.stats.waterfallCount > 0 && (
+            <span className="text-sky-400">{world.stats.waterfallCount} falls</span>
+          )}
           <span>
             Elev {world.stats.minElevationMeters.toFixed(0)}–{world.stats.maxElevationMeters.toFixed(0)} m
           </span>

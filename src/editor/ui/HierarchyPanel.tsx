@@ -34,10 +34,13 @@ const ADD_REGION_OPTIONS: readonly { kind: RegionKind; label: string }[] = [
 
 export function HierarchyPanel() {
   const spec = useWorldStore((s) => s.spec);
+  const world = useWorldStore((s) => s.world);
   const selectedEntity = useWorldStore((s) => s.selectedEntity);
   const setSelectedEntity = useWorldStore((s) => s.setSelectedEntity);
   const addRegion = useWorldStore((s) => s.addRegion);
   const updateRegion = useWorldStore((s) => s.updateRegion);
+  const addSettlement = useWorldStore((s) => s.addSettlement);
+  const addRiver = useWorldStore((s) => s.addRiver);
   const requestFocusOnNormalized = useWorldStore((s) => s.requestFocusOnNormalized);
 
   const isSelected = (kind: typeof selectedEntity.kind, id: string) =>
@@ -71,8 +74,47 @@ export function HierarchyPanel() {
         <section>
           <div className="mb-1 flex items-center justify-between px-1">
             <span className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
+              <Compass className="h-3 w-3 text-emerald-400" />
+              Geo Regions ({world.geoRegions.length})
+            </span>
+          </div>
+          <div className="max-h-44 overflow-y-auto space-y-0.5 pr-0.5">
+            {world.geoRegions.map((geo) => (
+              <div
+                key={geo.id}
+                className="group flex items-center justify-between rounded px-2 py-1 text-zinc-300 hover:bg-zinc-900"
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-[11px] text-zinc-200">
+                    {geo.name}
+                    {geo.isCore && (
+                      <span className="ml-1 rounded bg-amber-500/15 px-1 text-[9px] text-amber-300">
+                        core
+                      </span>
+                    )}
+                  </div>
+                  <div className="truncate text-[10px] text-zinc-500">
+                    {geo.type.replace('_', ' ')}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => requestFocusOnNormalized(geo.nx, geo.nz)}
+                  className="rounded p-0.5 text-zinc-500 opacity-70 group-hover:opacity-100 hover:bg-zinc-800 hover:text-zinc-100"
+                  title={`Focus camera on ${geo.name}`}
+                >
+                  <Crosshair className="h-3 w-3" />
+                </button>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        <section>
+          <div className="mb-1 flex items-center justify-between px-1">
+            <span className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
               <Layers className="h-3 w-3" />
-              Regions ({spec.regions.length})
+              Custom Regions ({spec.regions.length})
             </span>
             <select
               aria-label="Add terrain region"
@@ -150,40 +192,53 @@ export function HierarchyPanel() {
               <Castle className="h-3 w-3" />
               Settlements ({spec.settlements.length})
             </span>
+            <button
+              type="button"
+              onClick={() => addSettlement('village')}
+              className="rounded border border-zinc-800 bg-zinc-900 px-1.5 py-0.5 text-[10px] text-amber-300 hover:bg-zinc-800"
+              title="Add village"
+            >
+              + Add
+            </button>
           </div>
           <div className="space-y-0.5">
             {spec.settlements.length === 0 ? (
               <div className="px-2 py-1 text-zinc-600">None in spec</div>
             ) : (
-              spec.settlements.map((s) => (
-                <div
-                  key={s.id}
-                  className={`group flex items-center justify-between rounded px-2 py-1.5 ${
-                    isSelected('settlement', s.id)
-                      ? 'bg-amber-500/15 text-amber-200 ring-1 ring-amber-500/40'
-                      : 'text-zinc-300 hover:bg-zinc-900'
-                  }`}
-                >
-                  <button
-                    type="button"
-                    onClick={() => setSelectedEntity({ kind: 'settlement', id: s.id })}
-                    className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+              spec.settlements.map((s) => {
+                const gen = world.settlements.find((g) => g.id === s.id);
+                const focusX = gen?.center.nx ?? s.position.x;
+                const focusZ = gen?.center.nz ?? s.position.z;
+                return (
+                  <div
+                    key={s.id}
+                    className={`group flex items-center justify-between rounded px-2 py-1.5 ${
+                      isSelected('settlement', s.id)
+                        ? 'bg-amber-500/15 text-amber-200 ring-1 ring-amber-500/40'
+                        : 'text-zinc-300 hover:bg-zinc-900'
+                    }`}
                   >
-                    <span className="truncate">{s.name}</span>
-                    <span className="rounded bg-zinc-800 px-1 py-0.2 text-[10px] text-zinc-400">
-                      {s.tier}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => requestFocusOnNormalized(s.position.x, s.position.z)}
-                    className="rounded p-0.5 text-zinc-500 opacity-0 group-hover:opacity-100 hover:bg-zinc-800 hover:text-zinc-100"
-                    title="Focus camera"
-                  >
-                    <Crosshair className="h-3 w-3" />
-                  </button>
-                </div>
-              ))
+                    <button
+                      type="button"
+                      onClick={() => setSelectedEntity({ kind: 'settlement', id: s.id })}
+                      className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                    >
+                      <span className="truncate">{s.name}</span>
+                      <span className="rounded bg-zinc-800 px-1 py-0.2 text-[10px] text-zinc-400">
+                        {s.tier}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => requestFocusOnNormalized(focusX, focusZ)}
+                      className="rounded p-0.5 text-zinc-500 opacity-70 group-hover:opacity-100 hover:bg-zinc-800 hover:text-zinc-100"
+                      title="Focus camera"
+                    >
+                      <Crosshair className="h-3 w-3" />
+                    </button>
+                  </div>
+                );
+              })
             )}
           </div>
         </section>
@@ -194,22 +249,41 @@ export function HierarchyPanel() {
               <Waves className="h-3 w-3" />
               Rivers ({spec.rivers.length})
             </span>
-            <span className="text-[10px] text-zinc-600">Phase 3</span>
+            <button
+              type="button"
+              onClick={addRiver}
+              className="rounded border border-zinc-800 bg-zinc-900 px-1.5 py-0.5 text-[10px] text-sky-300 hover:bg-zinc-800"
+              title="Add river"
+            >
+              + Add
+            </button>
           </div>
           <div className="space-y-0.5">
             {spec.rivers.map((r) => (
-              <button
+              <div
                 key={r.id}
-                type="button"
-                onClick={() => setSelectedEntity({ kind: 'river', id: r.id })}
-                className={`flex w-full items-center justify-between rounded px-2 py-1 text-left ${
+                className={`group flex items-center justify-between rounded px-2 py-1 ${
                   isSelected('river', r.id)
                     ? 'bg-amber-500/15 text-amber-200 ring-1 ring-amber-500/40'
-                    : 'text-zinc-400 hover:bg-zinc-900'
+                    : 'text-zinc-300 hover:bg-zinc-900'
                 }`}
               >
-                <span className="truncate">{r.name}</span>
-              </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedEntity({ kind: 'river', id: r.id })}
+                  className="min-w-0 flex-1 truncate text-left"
+                >
+                  {r.name}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => requestFocusOnNormalized(r.source.x, r.source.z)}
+                  className="rounded p-0.5 text-zinc-500 opacity-70 group-hover:opacity-100 hover:bg-zinc-800 hover:text-zinc-100"
+                  title="Focus river source"
+                >
+                  <Crosshair className="h-3 w-3" />
+                </button>
+              </div>
             ))}
           </div>
         </section>
@@ -220,7 +294,6 @@ export function HierarchyPanel() {
               <Route className="h-3 w-3" />
               Roads ({spec.roads.length})
             </span>
-            <span className="text-[10px] text-zinc-600">Phase 3</span>
           </div>
           <div className="space-y-0.5">
             {spec.roads.map((road) => (
@@ -231,7 +304,7 @@ export function HierarchyPanel() {
                 className={`flex w-full items-center justify-between rounded px-2 py-1 text-left ${
                   isSelected('road', road.id)
                     ? 'bg-amber-500/15 text-amber-200 ring-1 ring-amber-500/40'
-                    : 'text-zinc-400 hover:bg-zinc-900'
+                    : 'text-zinc-300 hover:bg-zinc-900'
                 }`}
               >
                 <span className="truncate">{road.name}</span>

@@ -17,17 +17,15 @@ pnpm.cmd test       # Run Vitest suite
 pnpm.cmd build      # Typecheck + production bundle
 ```
 
-## Current Capabilities (Phase 2: Terrain & Environment)
+## Current Capabilities (v0.4 — Terrain Generation Overhaul)
 
 - **Implemented & Tested**
-  - Versioned `WorldSpec v1.0.0` schema with Zod runtime validation and semantic referential integrity checks.
-  - Pure `WorldAction` atomic batch reducer (`CREATE_REGION`, `MODIFY_TERRAIN`, `CHANGE_BIOME`, `CREATE_RIVER`, `MODIFY_ROAD`, `PLACE_SETTLEMENT`, `MOVE_ENTITY`, `DELETE_ENTITY`, `REGENERATE_REGION`) with entity lock enforcement.
-  - Deterministic PRNG (`mulberry32` + FNV-1a), multi-octave fBM/ridged terrain synthesis (`island`, `continent`, `valley`, `archipelago`), droplet hydraulic + thermal talus erosion, priority-flood inland lake detection, D8 flow accumulation, climate moisture/temperature fields, and Whittaker-style biome classification.
-  - Non-blocking Web Worker generation pipeline with transferable `ArrayBuffer`s and latest-wins superseding.
-  - Three.js 3D viewport (`OrbitControls`, shaded/elevation/moisture/slope analysis view modes, ocean plane + elevated inland lake meshes, terrain-projected region overlays, settlement anchor markers, raycast hover telemetry & click selection, strict GPU disposal).
-  - Studio editor shell with Scene Hierarchy, multi-type region creation, per-region regeneration, Inspector (including erosion & water tint), Presets, Undo/Redo (`Ctrl+Z` / `Ctrl+Y`), local draft persistence, and `.worldforge.json` Save/Load.
-- **Planned (Phases 3–6)**
-  - Phase 3: River carving/meshes, settlement flattening & building placement, A* road networks, instanced vegetation.
-  - Phase 4: AI natural-language generation & semantic editing (OpenRouter `:free` models such as DeepSeek, Gemini, and offline rule fallback).
+  - **Layered Procedural Terrain Engine:** 4-layer geographical composition (`macro composition → domain-warped mountain shaping → secondary detail → radial hydraulic & scale-normalized thermal erosion`) supporting 5 distinct landscape categories (`alpine`, `temperate`, `desert`, `tropical`, `island`) and 5 mountain styles (`sharp_peaks`, `rounded_ranges`, `layered_ridges`, `eroded_peaks`, `mesas`).
+  - **4 Visual Quality Benchmark Presets (+ Medieval Island):** `Alpine Mountain Valley`, `Temperate Rolling Landscape`, `Desert Canyon (Dry)`, `Tropical Mountains`, and `Aurelia — Fantasy Island`.
+  - **Per-Pixel Triplanar GLSL Terrain Material:** World-space triplanar fractured granite & desert sandstone strata, `dFdx`/`dFdy` analytical rock micro-normals, crisp slope-driven cliff transitions, snow crevice accumulation, distance aerial perspective, and instant `Shaded | Elev | Moist | Slope` visualization modes.
+  - **Optional Stylized Water & Waterfalls:** Landscape-optional water (`waterEnabled` toggle; Desert Canyon is strictly dry), animated GLSL turquoise-to-sapphire water with shoreline foam, caustics, and sky Fresnel, plus steep cliff waterfall detection & animated plunging waterfall curtains with splash foam.
+  - **Atmosphere, Performance & Editor Controls:** Luminous sky dome with drifting stylized cumulus clouds, warm sunlight + cool sky bounce lighting, `Perf | Balanced | Quality` profiles (preserving deterministic terrain data), `Vista | Aerial | Map` camera presets, non-blocking Web Worker pipeline, Undo/Redo, and `.worldforge.json` Save/Load.
+- **Planned (Next)**
+  - Phase 4: AI landscape architect & semantic editing (OpenRouter `:free` models such as DeepSeek, Gemini, and offline rule fallback).
   - Phase 5: `.glb` + `.worldforge.zip` export and Unity 6 C# `WorldForgeImporter`.
-  - Phase 6: Profiling, LOD/chunking polish, curated examples, MVP release prep.
+  - Phase 6: Final profiling, chunk LOD polish, and MVP release prep.

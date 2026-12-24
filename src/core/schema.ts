@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 export const SCHEMA_VERSION = '1.0.0' as const;
-export const GENERATOR_VERSION = '0.1.0' as const;
+export const GENERATOR_VERSION = '0.4.0' as const;
 
 export const BIOME_IDS = [
   'deep_water',
@@ -18,6 +18,26 @@ export const BIOME_IDS = [
 
 export const BiomeIdSchema = z.enum(BIOME_IDS);
 export type BiomeId = z.infer<typeof BiomeIdSchema>;
+
+export const LANDSCAPE_CATEGORIES = [
+  'alpine',
+  'temperate',
+  'desert',
+  'tropical',
+  'island',
+] as const;
+export const LandscapeCategorySchema = z.enum(LANDSCAPE_CATEGORIES);
+export type LandscapeCategory = z.infer<typeof LandscapeCategorySchema>;
+
+export const MOUNTAIN_STYLES = [
+  'sharp_peaks',
+  'rounded_ranges',
+  'layered_ridges',
+  'eroded_peaks',
+  'mesas',
+] as const;
+export const MountainStyleSchema = z.enum(MOUNTAIN_STYLES);
+export type MountainStyle = z.infer<typeof MountainStyleSchema>;
 
 export const REGION_KINDS = [
   'mountain_range',
@@ -149,11 +169,18 @@ export const WorldSpecSchema = z
       seaLevelNormalized: z.number().min(0.02).max(0.7),
     }),
     geography: z.object({
+      category: LandscapeCategorySchema.default('alpine'),
       archetype: WorldArchetypeSchema,
+      mountainStyle: MountainStyleSchema.default('sharp_peaks'),
+      mountainIntensity: z.number().min(0).max(1).default(0.72),
       roughness: z.number().min(0).max(1),
       noiseFrequency: z.number().min(0.5).max(8),
       octaves: z.number().int().min(2).max(7),
-      erosionIterations: z.number().int().min(0).max(30),
+      erosionIterations: z.number().int().min(0).max(40),
+      surfaceDetail: z.number().min(0).max(1).default(0.65),
+      materialVariation: z.number().min(0).max(1).default(0.6),
+      snowCoverage: z.number().min(0).max(1).default(0.5),
+      waterEnabled: z.boolean().default(true),
       moistureBias: z.number().min(-0.5).max(0.5),
       temperatureBias: z.number().min(-0.5).max(0.5),
     }),
@@ -224,10 +251,17 @@ export const WorldActionSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('MODIFY_TERRAIN'),
     patch: z.object({
+      category: LandscapeCategorySchema.optional(),
       archetype: WorldArchetypeSchema.optional(),
+      mountainStyle: MountainStyleSchema.optional(),
+      mountainIntensity: z.number().min(0).max(1).optional(),
       roughness: z.number().min(0).max(1).optional(),
       noiseFrequency: z.number().min(0.5).max(8).optional(),
       octaves: z.number().int().min(2).max(7).optional(),
+      surfaceDetail: z.number().min(0).max(1).optional(),
+      materialVariation: z.number().min(0).max(1).optional(),
+      snowCoverage: z.number().min(0).max(1).optional(),
+      waterEnabled: z.boolean().optional(),
       seaLevelNormalized: z.number().min(0.02).max(0.7).optional(),
       maxElevationMeters: z.number().min(40).max(1000).optional(),
       regionId: z.string().min(1).optional(),

@@ -1,5 +1,11 @@
 import { createNoise2D } from 'simplex-noise';
-import { createPrng, deriveSeed, type WorldSpec } from '../core';
+import {
+  REFERENCE_WORLD_SIZE_METERS,
+  createPrng,
+  deriveSeed,
+  type WorldSpec,
+} from '../core';
+import type { RegionalClimateMaps } from './terrain';
 
 export interface HydrologyResult {
   waterLevel: Float32Array;
@@ -8,93 +14,93 @@ export interface HydrologyResult {
   moisture: Float32Array;
   temperature: Float32Array;
   lakeFraction: number;
+  lakeCount: number;
 }
 
-class MinHeap {
-  private readonly keys: number[] = [];
-  private readonly vals: number[] = [];
+/**
+ * Zero-allocation typed-array binary min-heap for fast priority-flood hydrology.
+ */
+class TypedMinHeap {
+  private readonly keys: Float32Array;
+  private readonly vals: Int32Array;
+  public size = 0;
 
-  get size(): number {
-    return this.keys.length;
+  constructor(capacity: number) {
+    this.keys = new Float32Array(capacity);
+    this.vals = new Int32Array(capacity);
   }
 
   push(key: number, val: number): void {
-    const keys = this.keys;
-    const vals = this.vals;
-    let i = keys.length;
-    keys.push(key);
-    vals.push(val);
+    let i = this.size++;
     while (i > 0) {
       const parent = (i - 1) >> 1;
-      if (keys[parent]! <= key) break;
-      keys[i] = keys[parent]!;
-      vals[i] = vals[parent]!;
+      if (this.keys[parent]! <= key) break;
+      this.keys[i] = this.keys[parent]!;
+      this.vals[i] = this.vals[parent]!;
       i = parent;
     }
-    keys[i] = key;
-    vals[i] = val;
+    this.keys[i] = key;
+    this.vals[i] = val;
   }
 
-  pop(): { key: number; val: number } {
-    const keys = this.keys;
-    const vals = this.vals;
-    const topKey = keys[0]!;
-    const topVal = vals[0]!;
-    const lastKey = keys.pop()!;
-    const lastVal = vals.pop()!;
-    const n = keys.length;
+  popVal(): number {
+    const topVal = this.vals[0]!;
+    const n = --this.size;
     if (n > 0) {
+      const lastKey = this.keys[n]!;
+      const lastVal = this.vals[n]!;
       let i = 0;
       while (true) {
         const left = (i << 1) + 1;
         if (left >= n) break;
         const right = left + 1;
         let smallest = left;
-        if (right < n && keys[right]! < keys[left]!) {
+        if (right < n && this.keys[right]! < this.keys[left]!) {
           smallest = right;
         }
-        if (lastKey <= keys[smallest]!) break;
-        keys[i] = keys[smallest]!;
-        vals[i] = vals[smallest]!;
+        if (lastKey <= this.keys[smallest]!) break;
+        this.keys[i] = this.keys[smallest]!;
+        this.vals[i] = this.vals[smallest]!;
         i = smallest;
       }
-      keys[i] = lastKey;
-      vals[i] = lastVal;
+      this.keys[i] = lastKey;
+      this.vals[i] = lastVal;
     }
-    return { key: topKey, val: topVal };
+    return topVal;
   }
 }
 
 const NEIGHBOR_DX = [-1, 0, 1, -1, 1, -1, 0, 1] as const;
 const NEIGHBOR_DZ = [-1, -1, -1, 0, 0, 1, 1, 1] as const;
 const NEIGHBOR_DIST = [Math.SQRT2, 1, Math.SQRT2, 1, 1, Math.SQRT2, 1, Math.SQRT2] as const;
-const LAKE_DEPTH_EPSILON = 0.006;
+const LAKE_DEPTH_EPSILON = 0.008;
 
 function clamp01(v: number): number {
   return v < 0 ? 0 : v > 1 ? 1 : v;
 }
 
-/**
- * Priority-flood depression filling + D8 steepest-descent flow accumulation +
- * climate moisture & temperature synthesis.
- */
-export function computeHydrology(heights: Float32Array, spec: WorldSpec): HydrologyResult {
+export function computeHydrology(
+  heights: Float32Array,
+  spec: WorldSpec,
+  regionalMaps?: RegionalClimateMaps,
+): HydrologyResult {
   const res = spec.dimensions.resolution;
   const count = res * res;
-  const seaLevel = spec.dimensions.seaLevelNormalized;
+  const waterEnabled = spec.geography.waterEnabled;
+  const seaLevel = waterEnabled ? spec.dimensions.seaLevelNormalized : -1;
+  const sizeMeters = spec.dimensions.sizeMeters;
 
   const filled = new Float32Array(count);
   const visited = new Uint8Array(count);
-  const heap = new MinHeap();
+  const heap = new TypedMinHeap(count);
 
-  // Seed priority-flood from perimeter + ocean cells
   for (let iz = 0; iz < res; iz++) {
     for (let ix = 0; ix < res; ix++) {
       const idx = iz * res + ix;
       const isBorder = ix === 0 || iz === 0 || ix === res - 1 || iz === res - 1;
       const h = heights[idx]!;
-      if (isBorder || h <= seaLevel) {
-        const level = Math.max(h, seaLevel);
+      if (isBorder || (waterEnabled && h <= seaLevel)) {
+        const level = waterEnabled ? Math.max(h, seaLevel) : h;
         filled[idx] = level;
         visited[idx] = 1;
         heap.push(level, idx);
@@ -102,9 +108,9 @@ export function computeHydrology(heights: Float32Array, spec: WorldSpec): Hydrol
     }
   }
 
-  // Priority-flood inward to detect enclosed basins (inland lakes)
   while (heap.size > 0) {
-    const { key: curLevel, val: idx } = heap.pop();
+    const idx = heap.popVal();
+    const curLevel = filled[idx]!;
     const cx = idx % res;
     const cz = (idx - cx) / res;
 
@@ -125,98 +131,91 @@ export function computeHydrology(heights: Float32Array, spec: WorldSpec): Hydrol
 
   const waterLevel = new Float32Array(count);
   const waterDepth = new Float32Array(count);
-  const isLakeCandidate = new Uint8Array(count);
-
-  for (let i = 0; i < count; i++) {
-    const h = heights[i]!;
-    const f = filled[i]!;
-    if (h < seaLevel) {
-      waterLevel[i] = seaLevel;
-      waterDepth[i] = seaLevel - h;
-    } else if (f - h > LAKE_DEPTH_EPSILON) {
-      isLakeCandidate[i] = 1;
-    } else {
-      waterLevel[i] = h;
-      waterDepth[i] = 0;
-    }
-  }
-
-  // Filter out tiny erosion micro-depressions; only coherent basins form inland lakes
-  const minLakeCells = Math.max(12, Math.round(count * 0.0003));
-  const compVisited = new Uint8Array(count);
-  const compStack = new Int32Array(count);
-  const compCells = new Int32Array(count);
   let lakeCells = 0;
+  let lakeCount = 0;
 
-  for (let i = 0; i < count; i++) {
-    if (isLakeCandidate[i] !== 1 || compVisited[i] === 1) continue;
-    let stackTop = 0;
-    let compLen = 0;
-    compStack[stackTop++] = i;
-    compVisited[i] = 1;
-
-    while (stackTop > 0) {
-      const cur = compStack[--stackTop]!;
-      compCells[compLen++] = cur;
-      const cx = cur % res;
-      const cz = (cur - cx) / res;
-
-      if (cx > 0) {
-        const n = cur - 1;
-        if (isLakeCandidate[n] === 1 && compVisited[n] === 0) {
-          compVisited[n] = 1;
-          compStack[stackTop++] = n;
-        }
-      }
-      if (cx < res - 1) {
-        const n = cur + 1;
-        if (isLakeCandidate[n] === 1 && compVisited[n] === 0) {
-          compVisited[n] = 1;
-          compStack[stackTop++] = n;
-        }
-      }
-      if (cz > 0) {
-        const n = cur - res;
-        if (isLakeCandidate[n] === 1 && compVisited[n] === 0) {
-          compVisited[n] = 1;
-          compStack[stackTop++] = n;
-        }
-      }
-      if (cz < res - 1) {
-        const n = cur + res;
-        if (isLakeCandidate[n] === 1 && compVisited[n] === 0) {
-          compVisited[n] = 1;
-          compStack[stackTop++] = n;
-        }
+  if (!waterEnabled) {
+    waterLevel.set(heights);
+  } else {
+    const isLakeCandidate = new Uint8Array(count);
+    for (let i = 0; i < count; i++) {
+      const h = heights[i]!;
+      const f = filled[i]!;
+      if (h < seaLevel) {
+        waterLevel[i] = seaLevel;
+        waterDepth[i] = seaLevel - h;
+      } else if (f - h > LAKE_DEPTH_EPSILON) {
+        isLakeCandidate[i] = 1;
+      } else {
+        waterLevel[i] = h;
+        waterDepth[i] = 0;
       }
     }
 
-    if (compLen >= minLakeCells) {
-      for (let k = 0; k < compLen; k++) {
-        const idx = compCells[k]!;
-        const f = filled[idx]!;
-        const h = heights[idx]!;
-        waterLevel[idx] = f;
-        waterDepth[idx] = f - h;
+    const minLakeCells = Math.max(24, Math.round(count * 0.00085));
+    const compVisited = new Uint8Array(count);
+    const compStack = new Int32Array(count);
+    const compCells = new Int32Array(count);
+
+    for (let i = 0; i < count; i++) {
+      if (isLakeCandidate[i] !== 1 || compVisited[i] === 1) continue;
+      let stackTop = 0;
+      let compLen = 0;
+      compStack[stackTop++] = i;
+      compVisited[i] = 1;
+
+      while (stackTop > 0) {
+        const cur = compStack[--stackTop]!;
+        compCells[compLen++] = cur;
+        const cx = cur % res;
+        const cz = (cur - cx) / res;
+
+        if (cx > 0 && isLakeCandidate[cur - 1] === 1 && compVisited[cur - 1] === 0) {
+          compVisited[cur - 1] = 1;
+          compStack[stackTop++] = cur - 1;
+        }
+        if (cx < res - 1 && isLakeCandidate[cur + 1] === 1 && compVisited[cur + 1] === 0) {
+          compVisited[cur + 1] = 1;
+          compStack[stackTop++] = cur + 1;
+        }
+        if (cz > 0 && isLakeCandidate[cur - res] === 1 && compVisited[cur - res] === 0) {
+          compVisited[cur - res] = 1;
+          compStack[stackTop++] = cur - res;
+        }
+        if (cz < res - 1 && isLakeCandidate[cur + res] === 1 && compVisited[cur + res] === 0) {
+          compVisited[cur + res] = 1;
+          compStack[stackTop++] = cur + res;
+        }
       }
-      lakeCells += compLen;
-    } else {
-      for (let k = 0; k < compLen; k++) {
-        const idx = compCells[k]!;
-        waterLevel[idx] = heights[idx]!;
-        waterDepth[idx] = 0;
+
+      if (compLen >= minLakeCells) {
+        for (let k = 0; k < compLen; k++) {
+          const idx = compCells[k]!;
+          const f = filled[idx]!;
+          const h = heights[idx]!;
+          waterLevel[idx] = f;
+          waterDepth[idx] = f - h;
+        }
+        lakeCells += compLen;
+        lakeCount++;
+      } else {
+        for (let k = 0; k < compLen; k++) {
+          const idx = compCells[k]!;
+          waterLevel[idx] = heights[idx]!;
+          waterDepth[idx] = 0;
+        }
       }
     }
   }
 
-  // D8 steepest-descent receiver graph on filled surface (with tiny tie-break toward original height)
+  // D8 steepest-descent flow accumulation
   const receiver = new Int32Array(count).fill(-1);
   const inDegree = new Uint16Array(count);
 
   for (let iz = 1; iz < res - 1; iz++) {
     for (let ix = 1; ix < res - 1; ix++) {
       const idx = iz * res + ix;
-      if (heights[idx]! <= seaLevel) continue;
+      if (waterEnabled && heights[idx]! <= seaLevel) continue;
 
       const baseSurface = filled[idx]! + heights[idx]! * 1e-4;
       let bestSlope = 0;
@@ -239,18 +238,13 @@ export function computeHydrology(heights: Float32Array, spec: WorldSpec): Hydrol
     }
   }
 
-  // Topological accumulation from ridges downhill
   const rawFlow = new Float32Array(count).fill(1);
   const queue = new Int32Array(count);
   let head = 0;
   let tail = 0;
-
   for (let i = 0; i < count; i++) {
-    if (inDegree[i] === 0) {
-      queue[tail++] = i;
-    }
+    if (inDegree[i] === 0) queue[tail++] = i;
   }
-
   while (head < tail) {
     const idx = queue[head++]!;
     const next = receiver[idx]!;
@@ -258,45 +252,49 @@ export function computeHydrology(heights: Float32Array, spec: WorldSpec): Hydrol
       rawFlow[next] = rawFlow[next]! + rawFlow[idx]!;
       const deg = (inDegree[next] ?? 1) - 1;
       inDegree[next] = deg;
-      if (deg === 0) {
-        queue[tail++] = next;
-      }
+      if (deg === 0) queue[tail++] = next;
     }
   }
 
-  // Log-normalize flow accumulation to [0, 1]
   const flowAccumulation = new Float32Array(count);
   const logDenominator = Math.log(Math.max(16, res * 2.5));
   for (let i = 0; i < count; i++) {
-    if (heights[i]! <= seaLevel) {
+    if (waterEnabled && heights[i]! <= seaLevel) {
       flowAccumulation[i] = 0;
       continue;
     }
-    const f = rawFlow[i]!;
-    flowAccumulation[i] = clamp01(Math.log(f) / logDenominator);
+    flowAccumulation[i] = clamp01(Math.log(rawFlow[i]!) / logDenominator);
   }
 
-  // Climate moisture (noise + water/drainage enrichment + bias) & temperature (elevation lapse + latitude)
   const moistureNoise = createNoise2D(createPrng(deriveSeed(spec.seed, 'climate_moisture')));
   const moisture = new Float32Array(count);
   const temperature = new Float32Array(count);
+  const refSea = spec.dimensions.seaLevelNormalized;
 
   for (let iz = 0; iz < res; iz++) {
     const nz = iz / (res - 1);
+    const wz = (nz - 0.5) * sizeMeters;
+    const uz = wz / REFERENCE_WORLD_SIZE_METERS + 0.5;
     for (let ix = 0; ix < res; ix++) {
       const nx = ix / (res - 1);
+      const wx = (nx - 0.5) * sizeMeters;
+      const ux = wx / REFERENCE_WORLD_SIZE_METERS + 0.5;
       const idx = iz * res + ix;
       const h = heights[idx]!;
       const depth = waterDepth[idx]!;
       const flow = flowAccumulation[idx]!;
 
-      const aboveSea = Math.max(0, (h - seaLevel) / Math.max(1 - seaLevel, 0.01));
-      const baseMoist = (moistureNoise(nx * 2.4, nz * 2.4) + 1) * 0.5;
-      const waterBoost = depth > 0 ? 0.45 : flow * 0.32;
-      moisture[idx] = clamp01(baseMoist * 0.72 + waterBoost + spec.geography.moistureBias);
+      const aboveSea = Math.max(0, (h - refSea) / Math.max(1 - refSea, 0.01));
+      const baseMoist = (moistureNoise(ux * 2.4, uz * 2.4) + 1) * 0.5;
+      const waterBoost = waterEnabled ? (depth > 0 ? 0.45 : flow * 0.28) : flow * 0.08;
+      const regMoist = regionalMaps ? regionalMaps.moistureOffset[idx]! : 0;
+      moisture[idx] = clamp01(baseMoist * 0.72 + waterBoost + spec.geography.moistureBias + regMoist);
 
-      const latFactor = Math.abs(nz - 0.5) * 0.28;
-      temperature[idx] = clamp01(1 - aboveSea * 0.88 - latFactor + spec.geography.temperatureBias);
+      const latFactor = Math.min(0.32, Math.abs(wz / REFERENCE_WORLD_SIZE_METERS) * 0.22);
+      const regTemp = regionalMaps ? regionalMaps.temperatureOffset[idx]! : 0;
+      temperature[idx] = clamp01(
+        1 - aboveSea * 0.88 - latFactor + spec.geography.temperatureBias + regTemp,
+      );
     }
   }
 
@@ -307,5 +305,6 @@ export function computeHydrology(heights: Float32Array, spec: WorldSpec): Hydrol
     moisture,
     temperature,
     lakeFraction: lakeCells / count,
+    lakeCount,
   };
 }

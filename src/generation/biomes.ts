@@ -1,5 +1,5 @@
 import { BIOME_INDEX_BY_ID, type WorldSpec } from '../core';
-import { evaluateRegionWeight } from './terrain';
+import { evaluateRegionWeight, type RegionalClimateMaps } from './terrain';
 
 export interface BiomeInput {
   heights: Float32Array;
@@ -7,15 +7,21 @@ export interface BiomeInput {
   waterDepth: Float32Array;
   moisture: Float32Array;
   temperature: Float32Array;
+  regionalMaps?: RegionalClimateMaps;
 }
 
 export function classifyBiomes(input: BiomeInput, spec: WorldSpec): Uint8Array {
   const res = spec.dimensions.resolution;
   const count = res * res;
+  const waterEnabled = spec.geography.waterEnabled;
   const seaLevel = spec.dimensions.seaLevelNormalized;
+  const category = spec.geography.category;
+  const snowCov = spec.geography.snowCoverage;
+  const baseSnowLine = 1.0 - snowCov * 0.55;
   const biomes = new Uint8Array(count);
 
   const overrideRegions = spec.regions.filter((r) => r.biomeOverride !== undefined);
+  const snowBiasMap = input.regionalMaps?.snowBias;
 
   for (let iz = 0; iz < res; iz++) {
     const nz = iz / (res - 1);
@@ -28,28 +34,32 @@ export function classifyBiomes(input: BiomeInput, spec: WorldSpec): Uint8Array {
       const depth = input.waterDepth[idx]!;
       const moisture = input.moisture[idx]!;
       const temperature = input.temperature[idx]!;
+      const regionalSnowBias = snowBiasMap ? snowBiasMap[idx]! : 0;
+      const snowLine = Math.max(0.28, Math.min(0.95, baseSnowLine - regionalSnowBias * 0.35));
 
       let biomeIdx: number;
-      if (h < seaLevel - 0.06) {
+      if (waterEnabled && h < seaLevel - 0.06) {
         biomeIdx = BIOME_INDEX_BY_ID.deep_water;
-      } else if (h < seaLevel || depth > 0.0025) {
+      } else if (waterEnabled && (h < seaLevel || depth > 0.006)) {
         biomeIdx = depth > 0.06 ? BIOME_INDEX_BY_ID.deep_water : BIOME_INDEX_BY_ID.shallow_water;
       } else {
-        const aboveSea = (h - seaLevel) / Math.max(1 - seaLevel, 0.01);
+        const aboveSea = Math.max(0, (h - seaLevel) / Math.max(1 - seaLevel, 0.01));
 
-        if (aboveSea < 0.042 && slope < 0.42) {
+        if (category === 'desert') {
+          biomeIdx = slope > 0.65 ? BIOME_INDEX_BY_ID.mountain : BIOME_INDEX_BY_ID.desert;
+        } else if (waterEnabled && aboveSea < 0.038 && slope < 0.4) {
           biomeIdx = BIOME_INDEX_BY_ID.beach;
-        } else if ((aboveSea > 0.72 || (aboveSea > 0.54 && temperature < 0.28)) && slope < 0.92) {
+        } else if (snowCov > 0.05 && aboveSea > snowLine && slope < 0.92) {
           biomeIdx = BIOME_INDEX_BY_ID.snow;
-        } else if (aboveSea > 0.52 || slope > 0.72) {
+        } else if (slope > 0.78 || (category !== 'tropical' && aboveSea > 0.72)) {
           biomeIdx = BIOME_INDEX_BY_ID.mountain;
-        } else if (aboveSea > 0.35) {
-          biomeIdx = temperature < 0.36 ? BIOME_INDEX_BY_ID.tundra : BIOME_INDEX_BY_ID.highland;
-        } else if (moisture < 0.28 && temperature > 0.52) {
+        } else if (category === 'tropical') {
+          biomeIdx = moisture > 0.35 ? BIOME_INDEX_BY_ID.forest : BIOME_INDEX_BY_ID.plains;
+        } else if (aboveSea > 0.54) {
+          biomeIdx = temperature < 0.32 ? BIOME_INDEX_BY_ID.tundra : BIOME_INDEX_BY_ID.highland;
+        } else if (moisture < 0.25 && temperature > 0.56) {
           biomeIdx = BIOME_INDEX_BY_ID.desert;
-        } else if (temperature < 0.28) {
-          biomeIdx = BIOME_INDEX_BY_ID.tundra;
-        } else if (moisture > 0.50) {
+        } else if (moisture > 0.45) {
           biomeIdx = BIOME_INDEX_BY_ID.forest;
         } else {
           biomeIdx = BIOME_INDEX_BY_ID.plains;

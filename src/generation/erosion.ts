@@ -29,27 +29,43 @@ function sampleHeightAndGradient(
   return { h, gx, gz };
 }
 
+// Radial 3x3 Gaussian-like erosion kernel weights (eliminates 1-cell grid striations)
+const BRUSH_OFFSETS: ReadonlyArray<readonly [number, number, number]> = [
+  [0, 0, 0.36],
+  [-1, 0, 0.11],
+  [1, 0, 0.11],
+  [0, -1, 0.11],
+  [0, 1, 0.11],
+  [-1, -1, 0.05],
+  [1, -1, 0.05],
+  [-1, 1, 0.05],
+  [1, 1, 0.05],
+];
+
 export function applyErosion(heights: Float32Array, spec: WorldSpec): void {
   const iterations = spec.geography.erosionIterations;
   if (iterations <= 0) return;
 
   const res = spec.dimensions.resolution;
-  const seaLevel = spec.dimensions.seaLevelNormalized;
+  const seaLevel = spec.geography.waterEnabled ? spec.dimensions.seaLevelNormalized : 0.0;
+  const cellMeters = spec.dimensions.sizeMeters / (res - 1);
+  const elevScale = spec.dimensions.maxElevationMeters;
 
-  // 1. Deterministic droplet hydraulic erosion (proportional to grid & iterations)
+  // 1. Deterministic hydraulic droplet erosion with radial brush & longer downhill reach
   const rng = createPrng(deriveSeed(spec.seed, 'hydraulic_erosion'));
-  const dropletCount = Math.round(iterations * res * 2.2);
-  const maxSteps = 28;
-  const inertia = 0.25;
-  const capacityFactor = 3.2;
-  const minCapacity = 0.002;
-  const erodeRate = 0.28;
+  const effectiveResScale = Math.min(res, 384);
+  const dropletCount = Math.round(iterations * effectiveResScale * 3.0);
+  const maxSteps = 60;
+  const inertia = 0.26;
+  const capacityFactor = 4.1;
+  const minCapacity = 0.0016;
+  const erodeRate = 0.27;
   const depositRate = 0.28;
-  const evaporateRate = 0.03;
+  const evaporateRate = 0.021;
 
   for (let d = 0; d < dropletCount; d++) {
-    let px = 1 + rng() * (res - 3);
-    let pz = 1 + rng() * (res - 3);
+    let px = 2 + rng() * (res - 5);
+    let pz = 2 + rng() * (res - 5);
     let dx = 0;
     let dz = 0;
     let speed = 1;
@@ -59,7 +75,7 @@ export function applyErosion(heights: Float32Array, spec: WorldSpec): void {
     for (let step = 0; step < maxSteps; step++) {
       const ix = Math.floor(px);
       const iz = Math.floor(pz);
-      if (ix < 1 || ix >= res - 2 || iz < 1 || iz >= res - 2) break;
+      if (ix < 2 || ix >= res - 3 || iz < 2 || iz >= res - 3) break;
 
       const { h: oldH, gx, gz } = sampleHeightAndGradient(heights, res, px, pz);
       if (oldH <= seaLevel) break;
@@ -73,47 +89,54 @@ export function applyErosion(heights: Float32Array, spec: WorldSpec): void {
 
       const nx = px + dx;
       const nz = pz + dz;
-      if (nx < 1 || nx >= res - 2 || nz < 1 || nz >= res - 2) break;
+      if (nx < 2 || nx >= res - 3 || nz < 2 || nz >= res - 3) break;
 
       const { h: newH } = sampleHeightAndGradient(heights, res, nx, nz);
       const deltaH = newH - oldH;
       const capacity = Math.max(-deltaH * speed * water * capacityFactor, minCapacity);
 
-      const u = px - ix;
-      const v = pz - iz;
-      const idx = iz * res + ix;
-      const w00 = (1 - u) * (1 - v);
-      const w10 = u * (1 - v);
-      const w01 = (1 - u) * v;
-      const w11 = u * v;
-
       if (sediment > capacity || deltaH > 0) {
-        const deposit = deltaH > 0 ? Math.min(deltaH, sediment) : (sediment - capacity) * depositRate;
+        const deposit =
+          deltaH > 0 ? Math.min(deltaH, sediment) : (sediment - capacity) * depositRate;
         sediment -= deposit;
-        heights[idx] = clamp01(heights[idx]! + deposit * w00);
-        heights[idx + 1] = clamp01(heights[idx + 1]! + deposit * w10);
-        heights[idx + res] = clamp01(heights[idx + res]! + deposit * w01);
-        heights[idx + res + 1] = clamp01(heights[idx + res + 1]! + deposit * w11);
+        const u = px - ix;
+        const v = pz - iz;
+        const idx = iz * res + ix;
+        heights[idx] = clamp01(heights[idx]! + deposit * (1 - u) * (1 - v));
+        heights[idx + 1] = clamp01(heights[idx + 1]! + deposit * u * (1 - v));
+        heights[idx + res] = clamp01(heights[idx + res]! + deposit * (1 - u) * v);
+        heights[idx + res + 1] = clamp01(heights[idx + res + 1]! + deposit * u * v);
       } else {
         const erode = Math.min((capacity - sediment) * erodeRate, -deltaH);
         sediment += erode;
-        heights[idx] = clamp01(heights[idx]! - erode * w00);
-        heights[idx + 1] = clamp01(heights[idx + 1]! - erode * w10);
-        heights[idx + res] = clamp01(heights[idx + res]! - erode * w01);
-        heights[idx + res + 1] = clamp01(heights[idx + res + 1]! - erode * w11);
+        for (let b = 0; b < BRUSH_OFFSETS.length; b++) {
+          const [ox, oz, w] = BRUSH_OFFSETS[b]!;
+          const bIdx = (iz + oz) * res + (ix + ox);
+          heights[bIdx] = clamp01(heights[bIdx]! - erode * w);
+        }
       }
 
-      speed = Math.sqrt(Math.max(0.05, speed * speed - deltaH * 4));
+      speed = Math.sqrt(Math.max(0.05, speed * speed - deltaH * 4.2));
       water *= 1 - evaporateRate;
       px = nx;
       pz = nz;
     }
   }
 
-  // 2. Thermal talus relaxation to soften unnaturally steep noise spikes
-  const thermalPasses = Math.max(1, Math.min(8, Math.ceil(iterations / 4)));
-  const talus = 0.018 * (257 / res);
+  // 2. Isotropic 8-neighbor, elevation-aware thermal talus relaxation:
+  // preserves steep bedrock cliffs & arêtes on upper ridges while building smooth scree aprons at bases
+  const baseTalusDeg =
+    spec.geography.mountainStyle === 'mesas' || spec.geography.mountainStyle === 'layered_ridges'
+      ? 52
+      : spec.geography.mountainStyle === 'rounded_ranges'
+        ? 35
+        : 45;
+  const bedrockTalus = (Math.tan(((baseTalusDeg + 7) * Math.PI) / 180) * cellMeters) / Math.max(elevScale, 1);
+  const screeTalus = (Math.tan((Math.max(24, baseTalusDeg - 9) * Math.PI) / 180) * cellMeters) / Math.max(elevScale, 1);
+  const thermalPasses = Math.max(1, Math.min(6, Math.ceil(iterations / 5)));
   const scratch = new Float32Array(heights.length);
+  const diagScale = Math.SQRT2;
+  const rockHeightThreshold = Math.max(seaLevel + 0.26, 0.42);
 
   for (let pass = 0; pass < thermalPasses; pass++) {
     scratch.set(heights);
@@ -122,44 +145,50 @@ export function applyErosion(heights: Float32Array, spec: WorldSpec): void {
       for (let ix = 1; ix < res - 1; ix++) {
         const idx = row + ix;
         const h = heights[idx]!;
-        const n0 = heights[idx - 1]!;
-        const n1 = heights[idx + 1]!;
-        const n2 = heights[idx - res]!;
-        const n3 = heights[idx + res]!;
+        const rockBlend =
+          h <= rockHeightThreshold
+            ? 0
+            : h >= rockHeightThreshold + 0.22
+              ? 1
+              : (h - rockHeightThreshold) / 0.22;
+        const talus = screeTalus + (bedrockTalus - screeTalus) * rockBlend;
+        const talusDiag = talus * diagScale;
 
-        let maxDiff = 0;
+        const d0 = h - heights[idx - 1]!;
+        const d1 = h - heights[idx + 1]!;
+        const d2 = h - heights[idx - res]!;
+        const d3 = h - heights[idx + res]!;
+        const d4 = h - heights[idx - res - 1]!;
+        const d5 = h - heights[idx - res + 1]!;
+        const d6 = h - heights[idx + res - 1]!;
+        const d7 = h - heights[idx + res + 1]!;
+
+        let maxExcess = 0;
         let totalExcess = 0;
-        const d0 = h - n0;
-        const d1 = h - n1;
-        const d2 = h - n2;
-        const d3 = h - n3;
+        const e0 = d0 > talus ? d0 - talus : 0;
+        const e1 = d1 > talus ? d1 - talus : 0;
+        const e2 = d2 > talus ? d2 - talus : 0;
+        const e3 = d3 > talus ? d3 - talus : 0;
+        const e4 = d4 > talusDiag ? (d4 - talusDiag) * 0.7071 : 0;
+        const e5 = d5 > talusDiag ? (d5 - talusDiag) * 0.7071 : 0;
+        const e6 = d6 > talusDiag ? (d6 - talusDiag) * 0.7071 : 0;
+        const e7 = d7 > talusDiag ? (d7 - talusDiag) * 0.7071 : 0;
 
-        if (d0 > talus) {
-          totalExcess += d0 - talus;
-          if (d0 > maxDiff) maxDiff = d0;
-        }
-        if (d1 > talus) {
-          totalExcess += d1 - talus;
-          if (d1 > maxDiff) maxDiff = d1;
-        }
-        if (d2 > talus) {
-          totalExcess += d2 - talus;
-          if (d2 > maxDiff) maxDiff = d2;
-        }
-        if (d3 > talus) {
-          totalExcess += d3 - talus;
-          if (d3 > maxDiff) maxDiff = d3;
-        }
-
+        totalExcess = e0 + e1 + e2 + e3 + e4 + e5 + e6 + e7;
         if (totalExcess <= 0) continue;
 
-        const transfer = 0.35 * (maxDiff - talus);
+        maxExcess = Math.max(e0, e1, e2, e3, e4, e5, e6, e7);
+        const transfer = 0.28 * maxExcess;
         scratch[idx] = clamp01(scratch[idx]! - transfer);
         const scale = transfer / totalExcess;
-        if (d0 > talus) scratch[idx - 1] = clamp01(scratch[idx - 1]! + (d0 - talus) * scale);
-        if (d1 > talus) scratch[idx + 1] = clamp01(scratch[idx + 1]! + (d1 - talus) * scale);
-        if (d2 > talus) scratch[idx - res] = clamp01(scratch[idx - res]! + (d2 - talus) * scale);
-        if (d3 > talus) scratch[idx + res] = clamp01(scratch[idx + res]! + (d3 - talus) * scale);
+        if (e0 > 0) scratch[idx - 1] = clamp01(scratch[idx - 1]! + e0 * scale);
+        if (e1 > 0) scratch[idx + 1] = clamp01(scratch[idx + 1]! + e1 * scale);
+        if (e2 > 0) scratch[idx - res] = clamp01(scratch[idx - res]! + e2 * scale);
+        if (e3 > 0) scratch[idx + res] = clamp01(scratch[idx + res]! + e3 * scale);
+        if (e4 > 0) scratch[idx - res - 1] = clamp01(scratch[idx - res - 1]! + e4 * scale);
+        if (e5 > 0) scratch[idx - res + 1] = clamp01(scratch[idx - res + 1]! + e5 * scale);
+        if (e6 > 0) scratch[idx + res - 1] = clamp01(scratch[idx + res - 1]! + e6 * scale);
+        if (e7 > 0) scratch[idx + res + 1] = clamp01(scratch[idx + res + 1]! + e7 * scale);
       }
     }
     heights.set(scratch);

@@ -9,19 +9,20 @@ All core and generation tests run deterministically in Node via Vitest (`tests/`
 | `tests/schema.test.ts` | Valid presets, malformed JSON rejection, non-`2^n+1` resolution rejection, out-of-bounds coordinates, duplicate entity IDs, dangling/self-loop road references, JSON serialize/parse roundtrip. |
 | `tests/determinism.test.ts` | Bit-identical heightmap & checksum across repeated runs with identical seed/spec, seed sensitivity, region `seedSalt` localized determinism, resolution scaling (`129` vs `257`). |
 | `tests/terrain.test.ts` | All heights bounded in `[0, 1]`, island perimeter submerged below sea level, mountain region raises local elevation without altering distant corners, valley archetype rim > center. |
-| `tests/hydrology.test.ts` | Priority-flood inland lake detection in enclosed basins, monotonic downhill D8 flow accumulation on inclined planes, erosion spike softening & `[0, 1]` clamping, Alpine Basin lake synthesis. |
-| `tests/actions.test.ts` | All 9 `WorldAction` types, entity `locked` enforcement, atomic batch rollback on partial failure (valid action + invalid action leaves `WorldSpec` untouched), cascading road cleanup on unlocked settlement deletion. |
+| `tests/hydrology.test.ts` | Priority-flood inland lake detection in enclosed basins, pinhole micro-depression filtering, monotonic downhill D8 flow accumulation, erosion spike softening & `[0, 1]` clamping. |
+| `tests/architecture.test.ts` | Monotonic downhill rivers, settlement dry-land relocation & fortification generation, A* road endpoint connectivity, deterministic vegetation spatial exclusions above sea level. |
+| `tests/benchmarks.test.ts` | All 4 landscape benchmarks generate distinct deterministic topographies, `waterEnabled: false` enforces strictly zero water/lakes/rivers/waterfalls, cliff waterfall detector catches steep plunges and ignores gentle streams. |
+| `tests/actions.test.ts` | All 9 `WorldAction` types, entity `locked` enforcement, atomic batch rollback on partial failure, cascading road cleanup on unlocked settlement deletion. |
 
 ## Verification Pipeline
 
 1. `pnpm.cmd typecheck` (`tsc --noEmit`)
-2. `pnpm.cmd test` (Vitest)
-3. `pnpm.cmd build` (production Vite bundle)
-4. Live browser visual & interaction verification in the running app.
+2. `pnpm.cmd test` (Vitest — 29 tests across 7 files)
+3. `pnpm.cmd build` (production Vite + Web Worker bundle)
+4. Live WebGL multi-benchmark visual inspection across Alpine, Temperate, Desert Canyon, and Tropical landscapes.
 
-## Known Limitations & Incomplete Features (Phase 2)
+## Known Limitations & Incomplete Features (v0.4 Overhaul)
 
-- `rivers` and `roads` are validated in `WorldSpec` and inspectable in the hierarchy, and natural D8 drainage highlights appear on terrain, but explicit river carving/ribbon geometry and A* road synthesis are scheduled for Phase 3.
-- `settlements` currently render as semantic plinth markers rather than flattened terrain pads with procedural buildings (Phase 3).
-- AI command interface (Phase 4) and GLB/Unity exporter (Phase 5) are not yet wired.
-- Initial page hydration runs a single synchronous `generateWorld()` call before subsequent edits run asynchronously in the Web Worker (keeps first paint immediate at `257×257`).
+- Terrain mesh uses a single unified `2^n + 1` BufferGeometry (`129`/`257`/`513`) with `QualityProfile` controlling shader detail octaves, pixel ratio, shadow map size, and vegetation display stride; spatial chunked frustum-culled LOD tiles for `>1025` worlds are deferred to Phase 6.
+- Waterfall splash mist uses stylized foam rings + animated vertical curtains rather than GPU particle emitters (keeps RX 570 4 GB frame times steady).
+- AI landscape architect (Phase 4) and GLB/Unity 6 exporter (Phase 5) are next on the roadmap.

@@ -1,3 +1,4 @@
+import { buttressFactor, MIN_PEAK_FALLOFF, createButtress, type PeakButtress } from './buttress';
 import {
   REGION_CELL_SIZE_METERS,
   createPrng,
@@ -15,18 +16,23 @@ export interface RegionSubPeak {
   radiusAcross: number;
   height: number; // normalized elevation contribution
   sharpness: number; // 1.1 (broad massif) to 1.8 (pyramidal ridge)
+  buttress: PeakButtress;
 }
 
 export interface RegionLateralSpur {
   offsetAlong: number;
   side: number; // -1 or +1
-  angleRad: number; // angle relative to ridge axis
+  // Direction relative to the ridge axis
+  cos: number;
+  sin: number;
   length: number;
   width: number;
   height: number;
 }
 
 export interface InternalGeoRegion extends GeneratedGeoRegion {
+  axisCos: number;
+  axisSin: number;
   elongation: number;
   spineCurvature: number;
   asymmetry: number;
@@ -343,6 +349,7 @@ function buildRegionCell(
         radiusAcross: 95 + rng() * 85,
         height: baseH * (1 - Math.abs(t) * 0.16),
         sharpness: 1.15 + rng() * 0.65,
+        buttress: createButtress(offsetAlong * 0.05 + i * 2.3),
       });
     }
 
@@ -350,10 +357,12 @@ function buildRegionCell(
     for (let s = 0; s < spurCount; s++) {
       const t = (s / Math.max(1, spurCount - 1) - 0.5) * 1.35 + (rng() - 0.5) * 0.25;
       const side = (s % 2 === 0 ? 1 : -1) * (rng() < 0.8 ? 1 : -1);
+      const angle = side * (0.78 + rng() * 0.48);
       spurs.push({
         offsetAlong: t * radiusMeters * 0.82,
         side,
-        angleRad: side * (0.78 + rng() * 0.48),
+        cos: Math.cos(angle),
+        sin: Math.sin(angle),
         length: radiusMeters * (0.58 + rng() * 0.36),
         width: 82 + rng() * 48,
         height: (type === 'rocky_highlands' ? 0.22 : 0.30) + rng() * 0.14,
@@ -510,6 +519,8 @@ function buildRegionCell(
     nz: clamp(centerWz / sizeMeters + 0.5, 0, 1),
     radiusMeters,
     axisAngleRad,
+    axisCos: Math.cos(axisAngleRad),
+    axisSin: Math.sin(axisAngleRad),
     meanElevationNorm: 0.3,
     elongation,
     spineCurvature,
@@ -622,14 +633,15 @@ function evaluateOuterRegionLandform(
 ): void {
   const dx = wx - cell.centerWx;
   const dz = wz - cell.centerWz;
-  const cosA = Math.cos(cell.axisAngleRad);
-  const sinA = Math.sin(cell.axisAngleRad);
+  const { axisCos: cosA, axisSin: sinA } = cell;
   const along = dx * cosA + dz * sinA;
   const across = -dx * sinA + dz * cosA;
   const r = cell.radiusMeters;
   const invR = 1 / r;
-  const radialNorm = Math.hypot(dx, dz) * invR;
-  const envelope = Math.exp(-radialNorm * radialNorm * 1.1);
+  // Ranges shape themselves along their spine and need neither of these
+  const isRange = cell.type === 'mountain_range' || cell.type === 'snow_highlands' || cell.type === 'rocky_highlands';
+  const radialNorm = isRange ? 0 : Math.hypot(dx, dz) * invR;
+  const envelope = isRange ? 0 : Math.exp(-radialNorm * radialNorm * 1.1);
 
   switch (cell.type) {
     case 'mountain_range':
@@ -646,7 +658,9 @@ function evaluateOuterRegionLandform(
         const p = cell.subPeaks[i]!;
         const pa = (along - p.offsetAlong) / p.radiusAlong;
         const pb = ((acrossBent - p.offsetAcross) * invAsym) / p.radiusAcross;
-        const d2 = pa * pa + pb * pb;
+        const raw = pa * pa + pb * pb;
+        if (raw > 14.2 || p.height <= peakMass * (1 + raw * MIN_PEAK_FALLOFF)) continue;
+        const d2 = raw * buttressFactor(p.buttress, pa, pb, raw);
         if (d2 > 6.5) continue;
         // Flared concave massif base (avoids smooth Gaussian blobs and sharp cones)
         const base = 1 + d2 * 1.35;
@@ -667,11 +681,9 @@ function evaluateOuterRegionLandform(
       for (let s = 0; s < cell.spurs.length; s++) {
         const sp = cell.spurs[s]!;
         const sAlong = along - sp.offsetAlong;
-        const cS = Math.cos(sp.angleRad);
-        const sS = Math.sin(sp.angleRad);
-        const proj = sAlong * cS + acrossBent * sS;
+        const proj = sAlong * sp.cos + acrossBent * sp.sin;
         if (proj <= -sp.width * 0.6 || proj >= sp.length * 1.45) continue;
-        const perp = -sAlong * sS + acrossBent * cS;
+        const perp = -sAlong * sp.sin + acrossBent * sp.cos;
         const tLen = clamp(proj / sp.length, 0, 1.4);
         const taper = 1 - smoothstep(0.05, 1.15, tLen);
         const widthHere = sp.width * (0.72 + tLen * 0.68);

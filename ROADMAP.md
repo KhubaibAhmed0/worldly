@@ -23,6 +23,16 @@
 - Deterministic biome/slope/exclusion-constrained instanced pine, oak, bush, and rock scatter.
 - Visual renderer upgrade: sunlit atmospheric sky dome, procedural micro-detail terrain texture, wave-bumped water, and sharper shadows.
 
+## Interim Phase: World Visuals — **In Progress**
+- [x] Chiseled rock material, sharpened crests, branching gullies and uneven buttresses
+- [x] Stepped mesa cliffs with strata and debris fans
+- [x] Rebuilt vegetation (pine, oak, birch, palm, fern, dry shrub, cactus, boulders) with distance models
+- [x] Automatic vista framing, softer light and shared atmospheric haze
+- [x] Graphics upgrade 1, surfaces: patch-based anti-tiling, gravel and forest floor, near-camera rock displacement, alpha-masked foliage and grass
+- [x] Graphics upgrade 2, vegetation: fractal trees (elm, birch), space colonization (oak, canopy), shape grammar (conifer, bush, fern, cactus), seeded variants per world
+- [x] Graphics upgrade 3, lighting: soft shadows with a sharp map around the camera, ambient occlusion, volumetric sunlight, all scaled by quality preset
+- [x] Graphics upgrade 4, water: planar reflections for lakes, sea, rivers and pools, drawn only when visible; flow maps for rivers, lakes and waterfalls
+
 ## Phase 4: AI Integration — **Next**
 - Provider-independent AI layer prioritizing OpenRouter `:free` models (e.g., DeepSeek) + Gemini + offline rule fallback.
 - Natural-language → `WorldSpec` generation and semantic editing via `WorldAction[]`.

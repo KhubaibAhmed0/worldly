@@ -1,6 +1,9 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { BuildingKind, LandscapeCategory } from '../../core';
+import { injectSceneLighting, type SceneUniforms } from './sceneLighting';
+import { SKY_GLSL } from './skyShader';
+import { createGrassMask, MASKED_MATERIAL_SETTINGS } from './foliageTextures';
 
 function paintGeometry(geometry: THREE.BufferGeometry, hex: string): THREE.BufferGeometry {
   const nonIndexed = geometry.index ? geometry.toNonIndexed() : geometry.clone();
@@ -29,150 +32,68 @@ function combineParts(parts: THREE.BufferGeometry[]): THREE.BufferGeometry {
   return merged;
 }
 
-export function createPineGeometry(): THREE.BufferGeometry {
-  const trunk = new THREE.CylinderGeometry(0.42, 0.78, 5.2, 6);
-  trunk.translate(0, 1.8, 0);
-
-  const tier1 = new THREE.ConeGeometry(4.0, 6.4, 8);
-  tier1.translate(0, 5.4, 0);
-
-  const tier2 = new THREE.ConeGeometry(3.2, 5.8, 8);
-  tier2.translate(0, 8.6, 0);
-
-  const tier3 = new THREE.ConeGeometry(2.2, 4.9, 8);
-  tier3.translate(0, 11.4, 0);
-
-  const tier4 = new THREE.ConeGeometry(1.25, 3.4, 7);
-  tier4.translate(0, 13.7, 0);
-
-  return combineParts([
-    paintGeometry(trunk, '#5c3c24'),
-    paintGeometry(tier1, '#195432'),
-    paintGeometry(tier2, '#216b3c'),
-    paintGeometry(tier3, '#2d8246'),
-    paintGeometry(tier4, '#3c9652'),
-  ]);
-}
-
-export function createOakGeometry(): THREE.BufferGeometry {
-  const trunk = new THREE.CylinderGeometry(0.55, 0.95, 5.2, 6);
-  trunk.translate(0, 2.0, 0);
-
-  const c1 = new THREE.IcosahedronGeometry(3.7, 1);
-  c1.scale(1.18, 0.88, 1.16);
-  c1.translate(0, 7.2, 0);
-
-  const c2 = new THREE.IcosahedronGeometry(2.6, 1);
-  c2.translate(2.1, 6.2, 1.2);
-
-  const c3 = new THREE.IcosahedronGeometry(2.5, 1);
-  c3.translate(-1.9, 6.4, -1.1);
-
-  const c4 = new THREE.IcosahedronGeometry(2.1, 1);
-  c4.translate(0.3, 8.8, -0.6);
-
-  return combineParts([
-    paintGeometry(trunk, '#684426'),
-    paintGeometry(c1, '#398a30'),
-    paintGeometry(c2, '#59a834'),
-    paintGeometry(c3, '#2b7328'),
-    paintGeometry(c4, '#76be3c'),
-  ]);
-}
-
-export function createBushGeometry(): THREE.BufferGeometry {
-  const b1 = new THREE.IcosahedronGeometry(1.65, 1);
-  b1.scale(1.3, 0.72, 1.15);
-  b1.translate(0, 0.9, 0);
-
-  const b2 = new THREE.IcosahedronGeometry(1.2, 0);
-  b2.translate(1.0, 0.7, 0.55);
-
-  return combineParts([paintGeometry(b1, '#3e8c32'), paintGeometry(b2, '#62b03a')]);
-}
-
 /**
- * Lightweight 15-triangle grass tuft cluster (5 radiating arched blades) with
- * dark-root to sunlit-tip vertex colors for subtle close-to-medium meadow depth.
+ * Grass tuft made of three crossed cards. Each card carries dozens of alpha-masked blades, so a
+ * tuft looks far denser than modeled blades while using only six triangles.
  */
 export function createGrassTuftGeometry(): THREE.BufferGeometry {
   const positions: number[] = [];
   const normals: number[] = [];
   const colors: number[] = [];
-  const rootCol = new THREE.Color('#23421d');
-  const midCol = new THREE.Color('#44742a');
-  const tipCol = new THREE.Color('#6fa03b');
-
-  const bladeCount = 5;
-  for (let b = 0; b < bladeCount; b++) {
-    const angle = (b / bladeCount) * Math.PI * 2 + (b % 2) * 0.32;
-    const cosA = Math.cos(angle);
-    const sinA = Math.sin(angle);
-    const px = -sinA;
-    const pz = cosA;
-    const ox = cosA * (0.28 + (b % 3) * 0.14);
-    const oz = sinA * (0.28 + (b % 3) * 0.14);
-
-    const h = 1.45 + (b % 3) * 0.34;
-    const wBase = 0.24;
-    const wMid = 0.15;
-    const leanMid = 0.28;
-    const leanTip = 0.72 + (b % 2) * 0.18;
-
-    const bL = [ox - px * wBase, 0, oz - pz * wBase] as const;
-    const bR = [ox + px * wBase, 0, oz + pz * wBase] as const;
-    const mL = [ox + cosA * leanMid - px * wMid, h * 0.56, oz + sinA * leanMid - pz * wMid] as const;
-    const mR = [ox + cosA * leanMid + px * wMid, h * 0.56, oz + sinA * leanMid + pz * wMid] as const;
-    const tip = [ox + cosA * leanTip, h, oz + sinA * leanTip] as const;
-
-    const pushVert = (v: readonly [number, number, number], col: THREE.Color, ny: number) => {
-      positions.push(v[0], v[1], v[2]);
-      // Soft upward-biased normals prevent harsh flat-card lighting flips
-      normals.push(cosA * 0.28, ny, sinA * 0.28);
-      colors.push(col.r, col.g, col.b);
-    };
-
-    // Lower quad (2 triangles) + tapered tip triangle = 3 triangles per blade
-    pushVert(bL, rootCol, 0.85);
-    pushVert(bR, rootCol, 0.85);
-    pushVert(mR, midCol, 0.94);
-
-    pushVert(bL, rootCol, 0.85);
-    pushVert(mR, midCol, 0.94);
-    pushVert(mL, midCol, 0.94);
-
-    pushVert(mL, midCol, 0.94);
-    pushVert(mR, midCol, 0.94);
-    pushVert(tip, tipCol, 1.0);
+  const uvs: number[] = [];
+  const root = new THREE.Color('#2f5524');
+  const tip = new THREE.Color('#7fb145');
+  const cards = 3;
+  for (let i = 0; i < cards; i++) {
+    const angle = (i / cards) * Math.PI + 0.3;
+    const cos = Math.cos(angle);
+    const sin = Math.sin(angle);
+    const half = 1.15 + i * 0.12;
+    const height = 1.75 + i * 0.2;
+    const lean = (i - 1) * 0.3;
+    for (const [u, v] of [[0, 0], [1, 0], [1, 1], [0, 0], [1, 1], [0, 1]] as const) {
+      const side = (u - 0.5) * 2 * half;
+      positions.push(cos * side - sin * lean * v, height * v - 0.05, sin * side + cos * lean * v);
+      // Upward normals light the tuft like the ground around it
+      normals.push(-sin * 0.2, 0.95, cos * 0.2);
+      const c = v ? tip : root;
+      colors.push(c.r, c.g, c.b);
+      uvs.push(u, v);
+    }
   }
 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
   geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
   geo.computeBoundingBox();
   geo.computeBoundingSphere();
   return geo;
 }
 
-export function createGrassTuftMaterial(): {
+export function createGrassTuftMaterial(scene: SceneUniforms): {
   material: THREE.MeshStandardMaterial;
   uTime: { value: number };
   uFadeStart: { value: number };
   uFadeEnd: { value: number };
+  dispose: () => void;
 } {
   const uTime = { value: 0 };
   const uFadeStart = { value: 190 };
   const uFadeEnd = { value: 320 };
+  const mask = createGrassMask();
 
   const material = new THREE.MeshStandardMaterial({
     vertexColors: true,
     roughness: 0.86,
     metalness: 0.0,
-    side: THREE.DoubleSide,
+    map: mask,
+    ...MASKED_MATERIAL_SETTINGS,
   });
 
   material.onBeforeCompile = (shader) => {
+    injectSceneLighting(shader, scene);
     shader.uniforms.uTime = uTime;
     shader.uniforms.uFadeStart = uFadeStart;
     shader.uniforms.uFadeEnd = uFadeEnd;
@@ -199,24 +120,19 @@ export function createGrassTuftMaterial(): {
         transformed *= distScale;
         `,
       );
+    // Blades keep their upward normals on both faces instead of turning black from behind
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <normal_fragment_begin>',
+      '#include <normal_fragment_begin>\nnormal = normalize(vNormal);',
+    );
   };
-  material.customProgramCacheKey = () => 'worldforge-grass-tuft-v1';
+  material.customProgramCacheKey = () => 'worldforge-grass-tuft-v4';
 
-  return { material, uTime, uFadeStart, uFadeEnd };
-}
-
-export function createRockGeometry(hex = '#8a8985'): THREE.BufferGeometry {
-  const geo = new THREE.DodecahedronGeometry(2.1, 1);
-  const pos = geo.attributes.position!;
-  for (let i = 0; i < pos.count; i++) {
-    const x = pos.getX(i);
-    const y = pos.getY(i);
-    const z = pos.getZ(i);
-    const jitter = 0.8 + 0.34 * Math.abs(Math.sin(x * 2.9 + z * 2.1 + y * 1.9));
-    pos.setXYZ(i, x * jitter * 1.25, y * jitter * 0.68, z * jitter * 1.1);
-  }
-  geo.translate(0, 0.55, 0);
-  return combineParts([paintGeometry(geo, hex)]);
+  const dispose = () => {
+    material.dispose();
+    mask.dispose();
+  };
+  return { material, uTime, uFadeStart, uFadeEnd, dispose };
 }
 
 function createHouseUnitGeometry(roofHex: string, wallHex: string): THREE.BufferGeometry {
@@ -294,8 +210,8 @@ export interface SkyPalette {
 export function getSkyPaletteForCategory(category: LandscapeCategory): SkyPalette {
   if (category === 'desert') {
     return {
-      zenith: '#0a5ec2',
-      horizon: '#e8cfa8',
+      zenith: '#1583c9',
+      horizon: '#e9dfc6',
       ground: '#b88558',
       sunLight: '#ffefd0',
       hemiSky: '#a8d8ff',
@@ -368,61 +284,17 @@ export function createSkyDome(): {
       uniform float uTime;
       varying vec3 vWorldDir;
 
-      float hash(vec2 p) {
-        p = fract(p * vec2(123.34, 456.21));
-        p += dot(p, p + 45.32);
-        return fract(p.x * p.y);
-      }
-
-      float noise(vec2 p) {
-        vec2 i = floor(p);
-        vec2 f = fract(p);
-        f = f * f * (3.0 - 2.0 * f);
-        return mix(
-          mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x),
-          mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x),
-          f.y
-        );
-      }
-
-      float fbm(vec2 p) {
-        float v = 0.0;
-        float a = 0.5;
-        mat2 m = mat2(0.8, 0.6, -0.6, 0.8);
-        for (int i = 0; i < 4; i++) {
-          v += noise(p) * a;
-          p = m * p * 2.02;
-          a *= 0.5;
-        }
-        return v;
-      }
+      ${SKY_GLSL}
 
       void main() {
         vec3 dir = normalize(vWorldDir);
-        float h = dir.y;
-        // Rich electric cerulean sky right down to low vista horizon (References A, B, C)
-        vec3 sky = h >= 0.0
-          ? mix(uHorizonColor, uZenithColor, pow(clamp(h, 0.0, 1.0), 0.30))
-          : mix(uHorizonColor, uGroundColor, clamp(-h * 3.5, 0.0, 1.0));
-
-        // High-contrast stylized fluffy cumulus clouds visible in low Vista angles
-        if (h > 0.015) {
-          vec2 cloudUv = dir.xz / (h + 0.18) * 0.92 + vec2(uTime * 0.006, uTime * 0.003);
-          float c1 = fbm(cloudUv);
-          float c2 = fbm(cloudUv * 2.2 + vec2(4.2, -2.7));
-          float cloudShape = smoothstep(0.42, 0.62, c1 * 0.72 + c2 * 0.28);
-          float horizonFade = smoothstep(0.015, 0.10, h) * (1.0 - smoothstep(0.68, 0.94, h));
-          float cloudMask = cloudShape * horizonFade;
-
-          float sunAlign = max(dot(dir, normalize(uSunDir)), 0.0);
-          vec3 cloudShadow = mix(uZenithColor * 0.55 + vec3(0.32), vec3(0.70, 0.84, 0.98), 0.55);
-          vec3 cloudLit = vec3(1.0, 0.995, 0.97) + vec3(0.14, 0.10, 0.04) * pow(sunAlign, 4.0);
-          vec3 cloudCol = mix(cloudShadow, cloudLit, smoothstep(0.38, 0.72, c2 + sunAlign * 0.28));
-          sky = mix(sky, cloudCol, cloudMask * 0.94);
-        }
+        vec3 sunDir = normalize(uSunDir);
+        vec3 sky = dir.y >= 0.0
+          ? wfSkyColor(dir, sunDir, uZenithColor, uHorizonColor, uTime)
+          : mix(uHorizonColor, uGroundColor, clamp(-dir.y * 3.5, 0.0, 1.0));
 
         // Luminous sunlit halo & crisp solar disc
-        float sunAmt = max(dot(dir, normalize(uSunDir)), 0.0);
+        float sunAmt = max(dot(dir, sunDir), 0.0);
         sky += vec3(1.0, 0.95, 0.82) * (pow(sunAmt, 14.0) * 0.26 + pow(sunAmt, 360.0) * 1.45);
 
         gl_FragColor = vec4(sky, 1.0);

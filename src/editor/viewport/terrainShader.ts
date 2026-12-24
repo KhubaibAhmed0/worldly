@@ -1,5 +1,11 @@
 import * as THREE from 'three';
 import type { LandscapeCategory, ViewportMode, WorldSpec } from '../../core';
+import { injectSceneLighting, type SceneUniforms } from './sceneLighting';
+import {
+  TERRAIN_RELIEF_VERTEX_GLSL,
+  TERRAIN_SAMPLING_FRAGMENT_GLSL,
+  TERRAIN_SHARED_GLSL,
+} from './terrainSampling';
 import { createTerrainTextureSet, type TerrainTextureSet } from './terrainTextures';
 
 export interface TerrainShaderUniforms {
@@ -12,10 +18,10 @@ export interface TerrainShaderUniforms {
   uMaterialVariation: { value: number };
   uWaterEnabled: { value: number };
   uSunDir: { value: THREE.Vector3 };
-  uHorizonColor: { value: THREE.Color };
-  uAerialStrength: { value: number };
-  uWorldSize: { value: number };
   uQualityTier: { value: number };
+  uReliefCenter: { value: THREE.Vector3 };
+  uReliefRadius: { value: number };
+  uReliefLod: { value: number };
   uTerrainAlbedoAO: { value: THREE.DataArrayTexture };
   uTerrainNormalRough: { value: THREE.DataArrayTexture };
 }
@@ -39,7 +45,7 @@ export interface TerrainMaterialBundle {
   material: THREE.MeshStandardMaterial;
   uniforms: TerrainShaderUniforms;
   textures: TerrainTextureSet;
-  syncSpec: (spec: WorldSpec, sunDir: THREE.Vector3, horizonColor: THREE.Color) => void;
+  syncSpec: (spec: WorldSpec, sunDir: THREE.Vector3) => void;
   setViewMode: (mode: ViewportMode) => void;
   setQualityTier: (tier: number) => void;
   dispose: () => void;
@@ -47,6 +53,7 @@ export interface TerrainMaterialBundle {
 
 export function createTerrainMaterial(
   wireframe: boolean,
+  scene: SceneUniforms,
   maxAnisotropy = 8,
 ): TerrainMaterialBundle {
   const textures = createTerrainTextureSet(512, maxAnisotropy);
@@ -61,10 +68,10 @@ export function createTerrainMaterial(
     uMaterialVariation: { value: 0.65 },
     uWaterEnabled: { value: 1 },
     uSunDir: { value: new THREE.Vector3(0.5, 0.6, 0.5).normalize() },
-    uHorizonColor: { value: new THREE.Color('#b6e0fa') },
-    uAerialStrength: { value: 0.42 },
-    uWorldSize: { value: 1280 },
     uQualityTier: { value: 1 },
+    uReliefCenter: { value: new THREE.Vector3() },
+    uReliefRadius: { value: 0 },
+    uReliefLod: { value: 4 },
     uTerrainAlbedoAO: { value: textures.albedoAOArray },
     uTerrainNormalRough: { value: textures.normalRoughArray },
   };
@@ -78,11 +85,14 @@ export function createTerrainMaterial(
 
   material.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, uniforms);
+    injectSceneLighting(shader, scene);
 
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
         `#include <common>
+        ${TERRAIN_SHARED_GLSL}
+        ${TERRAIN_RELIEF_VERTEX_GLSL}
         attribute vec4 aTerrainData;
         attribute vec4 aTerrainMeta;
         varying vec3 vWorldPos;
@@ -99,6 +109,8 @@ export function createTerrainMaterial(
         vec4 wfWorld = modelMatrix * vec4(transformed, 1.0);
         vWorldPos = wfWorld.xyz;
         vWorldNorm = normalize(mat3(modelMatrix) * objectNormal);
+        // Materials keep sampling at the undisplaced position, which pins texture to relief
+        transformed += wfRelief(vWorldPos, vWorldNorm);
         `,
       );
 
@@ -106,7 +118,6 @@ export function createTerrainMaterial(
       .replace(
         '#include <common>',
         `#include <common>
-        uniform float uCategory;
         uniform float uViewMode;
         uniform float uSeaLevel;
         uniform float uMaxElev;
@@ -115,170 +126,14 @@ export function createTerrainMaterial(
         uniform float uMaterialVariation;
         uniform float uWaterEnabled;
         uniform vec3 uSunDir;
-        uniform vec3 uHorizonColor;
-        uniform float uAerialStrength;
-        uniform float uWorldSize;
-        uniform float uQualityTier;
-        uniform highp sampler2DArray uTerrainAlbedoAO;
-        uniform highp sampler2DArray uTerrainNormalRough;
 
         varying vec3 vWorldPos;
         varying vec3 vWorldNorm;
         varying vec4 vTerrainData;
         varying vec4 vTerrainMeta;
 
-        const mat2 WF_ROT37 = mat2(0.7986355, 0.6018150, -0.6018150, 0.7986355);
-        const mat2 WF_ROT37_INV = mat2(0.7986355, -0.6018150, 0.6018150, 0.7986355);
-
-        struct WfMatSample {
-          vec3 albedo;
-          vec3 nDelta;
-          float roughness;
-          float height;
-          float ao;
-        };
-
-        float wfHash(vec2 p) {
-          p = fract(p * vec2(123.34, 456.21));
-          p += dot(p, p + 45.32);
-          return fract(p.x * p.y);
-        }
-
-        float wfNoise2(vec2 p) {
-          vec2 i = floor(p);
-          vec2 f = fract(p);
-          f = f * f * (3.0 - 2.0 * f);
-          float a = wfHash(i);
-          float b = wfHash(i + vec2(1.0, 0.0));
-          float c = wfHash(i + vec2(0.0, 1.0));
-          float d = wfHash(i + vec2(1.0, 1.0));
-          return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
-        }
-
-        float wfFbm2(vec2 p) {
-          float v = 0.0;
-          float a = 0.5;
-          mat2 rot = mat2(0.8, 0.6, -0.6, 0.8);
-          v += wfNoise2(p) * a; p = rot * p * 2.03; a *= 0.5;
-          v += wfNoise2(p) * a; p = rot * p * 2.03; a *= 0.5;
-          v += wfNoise2(p) * a;
-          return v * 1.142857;
-        }
-
-        vec3 srgbToLin(vec3 c) {
-          return pow(max(c, vec3(0.0)), vec3(2.2));
-        }
-
-        // Dual-scale rotated anti-tiling planar sampler (zero grid repetition close to aerial)
-        WfMatSample wfSamplePlanar(vec2 xz, float layer, float microScale, float distFade, float nStrength) {
-          vec2 uvA = xz * microScale;
-          vec4 albA = texture(uTerrainAlbedoAO, vec3(uvA, layer));
-          vec4 nrhA = texture(uTerrainNormalRough, vec3(uvA, layer));
-
-          vec2 uvB = (WF_ROT37 * xz) * (microScale * 0.28) + vec2(1.73, -2.41);
-          vec4 albB = texture(uTerrainAlbedoAO, vec3(uvB, layer));
-          vec4 nrhB = texture(uTerrainNormalRough, vec3(uvB, layer));
-
-          // Close camera emphasizes crisp micro blades/grains; distant camera smoothly favors macro tile
-          float microMix = mix(0.32, 0.72, distFade);
-          vec3 srgbAlb = mix(albB.rgb, albA.rgb, microMix);
-          float ao = mix(albB.a, albA.a, microMix);
-          float rough = mix(nrhB.b, nrhA.b, microMix);
-          float h = mix(nrhB.a, nrhA.a, 0.62);
-
-          vec2 nA = (nrhA.rg * 2.0 - 1.0);
-          vec2 nB = WF_ROT37_INV * (nrhB.rg * 2.0 - 1.0);
-          vec2 nXY = mix(nB * 0.85, nA, microMix) * nStrength * mix(0.58, 1.0, distFade);
-
-          WfMatSample s;
-          s.albedo = srgbToLin(srgbAlb);
-          s.nDelta = vec3(nXY.x, 0.0, nXY.y);
-          s.roughness = rough;
-          s.height = h;
-          s.ao = ao;
-          return s;
-        }
-
-        // Anti-tiling domain-warped 3-axis triplanar sampler with exact Whiteout world-space normals
-        WfMatSample wfSampleTriplanar(vec3 wp, vec3 wn, float layer, float scale, float distFade, float nStrength, float warpAmt) {
-          vec3 blend = pow(abs(wn), vec3(4.5));
-          blend /= max(blend.x + blend.y + blend.z, 0.0001);
-
-          // Low-frequency 3D geological warp destroys horizontal/vertical tile repetition on large cliffs!
-          float wA = wfNoise2(wp.xz * 0.011 + vec2(wp.y * 0.009, 1.7)) - 0.5;
-          float wB = wfNoise2(wp.xy * 0.013 + vec2(-2.3, wp.z * 0.011)) - 0.5;
-          vec3 p = wp + vec3(wA, wB * 0.65, -wA * 0.8 + wB * 0.5) * warpAmt;
-
-          // Primary medium geological scale (crags, fractures, bedding)
-          vec2 uvX = p.zy * scale;
-          vec2 uvY = p.xz * scale;
-          vec2 uvZ = p.xy * scale;
-
-          vec4 aX = texture(uTerrainAlbedoAO, vec3(uvX, layer));
-          vec4 aY = texture(uTerrainAlbedoAO, vec3(uvY, layer));
-          vec4 aZ = texture(uTerrainAlbedoAO, vec3(uvZ, layer));
-
-          vec4 nX = texture(uTerrainNormalRough, vec3(uvX, layer));
-          vec4 nY = texture(uTerrainNormalRough, vec3(uvY, layer));
-          vec4 nZ = texture(uTerrainNormalRough, vec3(uvZ, layer));
-
-          vec3 alb = aX.rgb * blend.x + aY.rgb * blend.y + aZ.rgb * blend.z;
-          float ao = aX.a * blend.x + aY.a * blend.y + aZ.a * blend.z;
-          float rough = nX.b * blend.x + nY.b * blend.y + nZ.b * blend.z;
-          float h = nX.a * blend.x + nY.a * blend.y + nZ.a * blend.z;
-
-          vec2 tX = nX.rg * 2.0 - 1.0;
-          vec2 tY = nY.rg * 2.0 - 1.0;
-          vec2 tZ = nZ.rg * 2.0 - 1.0;
-
-          vec3 dN = (
-            vec3(0.0, tX.y, tX.x) * blend.x +
-            vec3(tY.x, 0.0, tY.y) * blend.y +
-            vec3(tZ.x, tZ.y, 0.0) * blend.z
-          ) * nStrength;
-
-          // Macro rotated anti-tiling pass on dominant axis (kills distant cliff repetition cleanly!)
-          float macroScale = scale * 0.31;
-          vec2 domBase = (blend.x >= blend.y && blend.x >= blend.z)
-            ? p.zy
-            : (blend.z >= blend.y ? p.xy : p.xz);
-          vec2 domMacroUv = (WF_ROT37 * domBase) * macroScale + vec2(3.17, -1.93);
-          vec4 macA = texture(uTerrainAlbedoAO, vec3(domMacroUv, layer));
-          vec4 macN = texture(uTerrainNormalRough, vec3(domMacroUv, layer));
-          float macroBlend = mix(0.56, 0.34, distFade);
-          alb = mix(alb, alb * (0.52 + 0.96 * macA.rgb), macroBlend);
-          ao = mix(ao, ao * macA.a, macroBlend * 0.55);
-          h = mix(h, macN.a, macroBlend * 0.42);
-          vec2 macT = WF_ROT37_INV * (macN.rg * 2.0 - 1.0) * (nStrength * 0.58 * macroBlend);
-          vec3 macDelta = (blend.x >= blend.y && blend.x >= blend.z)
-            ? vec3(0.0, macT.y, macT.x)
-            : (blend.z >= blend.y ? vec3(macT.x, macT.y, 0.0) : vec3(macT.x, 0.0, macT.y));
-          dN = mix(dN, dN * 0.72 + macDelta, 0.65);
-
-          // Close-to-medium micro rock detail pass on Balanced/Quality tiers
-          if (uQualityTier > 0.5 && distFade > 0.04) {
-            float mScale = scale * 2.75;
-            vec2 domMicroUv = domBase * mScale + vec2(-1.4, 2.2);
-            vec4 ma = texture(uTerrainAlbedoAO, vec3(domMicroUv, layer));
-            vec4 mn = texture(uTerrainNormalRough, vec3(domMicroUv, layer));
-            float mAmt = 0.36 * distFade;
-            alb = mix(alb, alb * (0.64 + 0.72 * ma.rgb), mAmt);
-            ao = mix(ao, ao * ma.a, mAmt * 0.65);
-            vec2 mt = (mn.rg * 2.0 - 1.0) * (nStrength * 0.62 * distFade);
-            vec3 mDelta = (blend.x >= blend.y && blend.x >= blend.z)
-              ? vec3(0.0, mt.y, mt.x)
-              : (blend.z >= blend.y ? vec3(mt.x, mt.y, 0.0) : vec3(mt.x, 0.0, mt.y));
-            dN += mDelta;
-          }
-
-          WfMatSample s;
-          s.albedo = srgbToLin(alb);
-          s.nDelta = dN;
-          s.roughness = rough;
-          s.height = h;
-          s.ao = ao;
-          return s;
-        }
+        ${TERRAIN_SHARED_GLSL}
+        ${TERRAIN_SAMPLING_FRAGMENT_GLSL}
 
         vec3 evalElevationMode(float hNorm) {
           vec3 c0 = srgbToLin(vec3(0.06, 0.18, 0.42));
@@ -316,6 +171,8 @@ export function createTerrainMaterial(
           ? clamp((hNorm - uSeaLevel) / max(1.0 - uSeaLevel, 0.01), 0.0, 1.0)
           : hNorm;
 
+        wfDx = dFdx(vWorldPos);
+        wfDy = dFdy(vWorldPos);
         float camDist = length(cameraPosition - vWorldPos);
         float distFade = 1.0 - smoothstep(130.0, 680.0, camDist);
         float detailAmt = clamp(0.45 + uSurfaceDetail * 0.75, 0.2, 1.25);
@@ -358,8 +215,8 @@ export function createTerrainMaterial(
           float sunFacing = dot(aspectDir, sunHoriz) * clamp(slope * 4.0, 0.0, 1.0);
           float coolAspect = clamp(-aspectDir.y * 0.5 + 0.5, 0.0, 1.0) * clamp(slope * 3.5, 0.0, 1.0);
 
-          bool isDesert = (uCategory > 1.5 && uCategory < 2.5);
-          bool isTropical = (uCategory > 2.5 && uCategory < 3.5);
+          bool isDesert = wfIsDesert();
+          bool isTropical = wfIsTropical();
           bool isTemperate = (uCategory > 0.5 && uCategory < 1.5);
           bool isAlpine = (uCategory < 0.5);
 
@@ -404,6 +261,19 @@ export function createTerrainMaterial(
             1.0
           ) * (1.0 - wRock * 0.85);
 
+          // Leaf litter and bare soil break up the grass beneath trees
+          float forestFloor = forestBiomeMask * smoothstep(0.42, 0.62, medBreak * 0.6 + macroB * 0.4) * (1.0 - wRock);
+          if (!isDesert) wDirt = max(wDirt, forestFloor * 0.85);
+
+          // Gravel gathers in irregular washes, favoring drainage lines
+          float gravel = isDesert
+            ? smoothstep(0.56, 0.68, medBreak * 0.55 + macroA * 0.45)
+            : smoothstep(0.56, 0.72, medBreak * 0.62 + macroB * 0.3 + flow * 0.18);
+          gravel *= 1.0 - smoothstep(0.08, 0.22, slope);
+          wScree = max(wScree, gravel * 0.8);
+          wRock *= 1.0 - gravel;
+          wDirt *= 1.0 - gravel * 0.7;
+
           // Sand covers shorelines/riverbanks when water is enabled AND arid desert floors/dunes
           float wSand = 0.0;
           float wetEdge = 0.0;
@@ -420,7 +290,7 @@ export function createTerrainMaterial(
           }
           if (isDesert) {
             float canyonFloor = (1.0 - smoothstep(0.07, 0.21, effectiveSlope));
-            wSand = max(wSand, canyonFloor * 0.95);
+            wSand = max(wSand, canyonFloor * 0.95) * (1.0 - gravel * 0.55);
           } else if (desertBiomeMask > 0.05) {
             wSand = max(wSand, desertBiomeMask * (1.0 - wRock) * 0.85);
           }
@@ -443,7 +313,7 @@ export function createTerrainMaterial(
             float aspectShift = (coolAspect - 0.5) * 0.07 - sunFacing * 0.045 + concavity * 0.12;
             float snowNoise = (macroA - 0.5) * 0.14 + (macroB - 0.5) * 0.08 + (medBreak - 0.5) * 0.04;
             float snowElev = smoothstep(snowLine - 0.09, snowLine + 0.10, aboveSea + aspectShift + snowNoise);
-            float snowSlopeKeep = 1.0 - smoothstep(0.24, 0.50, slope - concavity * 0.14 - (medBreak - 0.5) * 0.08);
+            float snowSlopeKeep = 1.0 - smoothstep(0.32, 0.56, slope - concavity * 0.14 - (medBreak - 0.5) * 0.08);
             wSnow = clamp(snowElev * snowSlopeKeep, 0.0, 1.0);
           }
 
@@ -452,12 +322,12 @@ export function createTerrainMaterial(
           if (baseSum < 0.001) wRock = 1.0;
 
           // --- 2. Sample only active PBR material layers (wavefront-coherent GPU optimization) ---
-          WfMatSample sGrass; sGrass.albedo = vec3(0.0); sGrass.nDelta = vec3(0.0); sGrass.roughness = 0.88; sGrass.height = 0.3; sGrass.ao = 1.0;
-          WfMatSample sRock;  sRock.albedo  = vec3(0.0); sRock.nDelta  = vec3(0.0); sRock.roughness  = 0.88; sRock.height  = 0.5; sRock.ao  = 1.0;
-          WfMatSample sDirt;  sDirt.albedo  = vec3(0.0); sDirt.nDelta  = vec3(0.0); sDirt.roughness  = 0.92; sDirt.height  = 0.3; sDirt.ao  = 1.0;
-          WfMatSample sSand;  sSand.albedo  = vec3(0.0); sSand.nDelta  = vec3(0.0); sSand.roughness  = 0.82; sSand.height  = 0.3; sSand.ao  = 1.0;
-          WfMatSample sScree; sScree.albedo = vec3(0.0); sScree.nDelta = vec3(0.0); sScree.roughness = 0.88; sScree.height = 0.45; sScree.ao = 1.0;
-          WfMatSample sSnow;  sSnow.albedo  = vec3(0.0); sSnow.nDelta  = vec3(0.0); sSnow.roughness  = 0.55; sSnow.height  = 0.4; sSnow.ao  = 1.0;
+          WfMatSample sGrass = wfEmptySample(0.88, 0.3);
+          WfMatSample sRock = wfEmptySample(0.88, 0.5);
+          WfMatSample sDirt = wfEmptySample(0.92, 0.3);
+          WfMatSample sSand = wfEmptySample(0.82, 0.3);
+          WfMatSample sScree = wfEmptySample(0.88, 0.45);
+          WfMatSample sSnow = wfEmptySample(0.55, 0.4);
 
           if (wGrass > 0.01) {
             sGrass = wfSamplePlanar(vWorldPos.xz, 0.0, 0.165, distFade, 1.15 * detailAmt);
@@ -491,16 +361,17 @@ export function createTerrainMaterial(
             // Subtle darker mossy undertone inside dense forests and cool shaded valleys
             grassTint *= mix(1.0, 0.80, clamp(forestBiomeMask * 0.6 + coolAspect * 0.3, 0.0, 0.85));
             sGrass.albedo *= grassTint * 1.52;
+            // Pull lawn-green back toward natural olive, more so where the meadow is dry
+            float grassLuma = dot(sGrass.albedo, vec3(0.2126, 0.7152, 0.0722));
+            sGrass.albedo = mix(sGrass.albedo, grassLuma * vec3(1.12, 1.0, 0.52), 0.24 + 0.26 * smoothstep(0.35, 0.75, dryPatch));
           }
 
           if (wRock > 0.01) {
-            float rockScale = isDesert ? 0.026 : 0.030;
-            float rockWarp = isDesert ? 8.5 : 14.0;
-            sRock = wfSampleTriplanar(vWorldPos, N, 1.0, rockScale, distFade, 1.28 * detailAmt, rockWarp);
+            sRock = wfSampleTriplanar(vWorldPos, N, WF_ROCK_LAYER, wfRockScale(), distFade, 1.28 * detailAmt, wfRockWarpAmount());
 
             // Multi-scale irregular geological strata (tilted/warped sedimentary beds + subtle metamorphic veins)
             float strataWarp = (macroA - 0.5) * 18.0 + (macroB - 0.5) * 8.0 + (sRock.height - 0.5) * 4.5;
-            float strataY = vWorldPos.y * (isDesert ? 0.078 : 0.042) + strataWarp * 0.16;
+            float strataY = vWorldPos.y * (isDesert ? 0.078 : 0.042) + strataWarp * (isDesert ? 0.16 : 0.30);
             float strataNoiseA = wfNoise2(vec2(strataY, macroA * 2.2));
             float strataNoiseB = wfNoise2(vec2(strataY * 2.4 + 4.1, macroB * 2.8));
             float strata = clamp(strataNoiseA * 0.62 + strataNoiseB * 0.38, 0.0, 1.0);
@@ -531,7 +402,7 @@ export function createTerrainMaterial(
             // Variation between mountain faces: sun-exposed faces weather warmer, shaded faces cooler
             float faceWarmth = clamp(0.45 + sunFacing * 0.38 + (macroA - 0.5) * 0.55 * varAmt, 0.0, 1.0);
             vec3 rockTint = mix(rockCool, rockWarm, faceWarmth);
-            float strataAmt = isDesert ? 0.64 : (0.30 + 0.18 * varAmt);
+            float strataAmt = isDesert ? 0.70 : (0.18 + 0.14 * varAmt);
             rockTint = mix(rockTint, rockStrata, smoothstep(0.40, 0.82, strata) * strataAmt);
 
             // Subtle lichen/moss weathering clinging to damp, upward-tilted rock ledges (non-desert)
@@ -543,17 +414,36 @@ export function createTerrainMaterial(
               rockTint = mix(rockTint, mossCol, mossCling * (isTropical ? 0.58 : 0.32));
             }
 
-            float strataCrease = mix(1.0, 0.84 + 0.24 * strataNoiseB, isDesert ? 0.60 : 0.32);
+            float strataCrease = mix(1.0, 0.84 + 0.24 * strataNoiseB, isDesert ? 0.60 : 0.20);
             sRock.albedo *= rockTint * 1.44 * strataCrease;
+
+            // Dark runoff streaks and pale bleached runs trail down steep faces
+            if (uQualityTier > 0.5 && slope > 0.3) {
+              float facing = abs(N.x) / max(abs(N.x) + abs(N.z), 0.001);
+              float across = mix(vWorldPos.x, vWorldPos.z, smoothstep(0.35, 0.65, facing));
+              // Wander sideways while descending, otherwise the runs weave a grid with the strata
+              across += (wfNoise2(vWorldPos.xy * 0.03) + wfNoise2(vWorldPos.zy * 0.03 + 5.0) - 1.0) * 14.0;
+              float fine = wfNoise2(vec2(across * 0.4 + 9.0, vWorldPos.y * 0.02));
+              float run = wfNoise2(vec2(across * 0.11, vWorldPos.y * 0.008)) * 0.7 + mix(0.5, fine, distFade) * 0.3;
+              float streak = smoothstep(0.3, 0.6, slope);
+              sRock.albedo *= 1.0 - smoothstep(0.58, 0.8, run) * streak * 0.34;
+              sRock.albedo *= 1.0 + smoothstep(0.42, 0.22, run) * streak * 0.16;
+            }
           }
 
           if (wDirt > 0.01) {
-            sDirt = wfSamplePlanar(vWorldPos.xz, 2.0, 0.095, distFade, 1.05 * detailAmt);
+            // Planar projection smears on slopes, so steep soil switches to three axes
+            if (slope > 0.2) {
+              sDirt = wfSampleTriplanar(vWorldPos, N, 2.0, 0.095, distFade, 1.05 * detailAmt, 4.0);
+            } else {
+              sDirt = wfSamplePlanar(vWorldPos.xz, 2.0, 0.095, distFade, 1.05 * detailAmt);
+            }
             vec3 dirtTint = isDesert
               ? srgbToLin(vec3(0.96, 0.68, 0.46))
               : (isTemperate
-                ? srgbToLin(vec3(0.95, 0.86, 0.74))
+                ? srgbToLin(vec3(0.84, 0.86, 0.76))
                 : srgbToLin(vec3(0.86, 0.80, 0.72)));
+            dirtTint = mix(dirtTint, srgbToLin(vec3(0.74, 0.60, 0.40)), forestFloor * step(uCategory, 1.5) * 0.7);
             // Damp soil darkens naturally in moist hollows and near streams
             float dampSoil = clamp(moisture * 0.55 + flow * 0.55 + concavity * 0.6, 0.0, 1.0);
             sDirt.albedo *= dirtTint * mix(1.22, 0.86, dampSoil);
@@ -698,28 +588,16 @@ export function createTerrainMaterial(
           reflectedLight.indirectSpecular *= wfAO;
         }
         `,
-      )
-      .replace(
-        '#include <fog_fragment>',
-        `// Crisp atmospheric aerial perspective scaled smoothly with world dimensions
-        float distCam = length(cameraPosition - vWorldPos);
-        float sizeRatio = max(1.0, uWorldSize / 1280.0);
-        float hazeStart = 240.0 * sizeRatio;
-        float hazeRate = (0.00050 / sizeRatio) * uAerialStrength * 1.65;
-        float heightAtten = exp(-max(vWorldPos.y - 40.0, 0.0) * 0.0024);
-        float aerial = clamp((1.0 - exp(-max(distCam - hazeStart, 0.0) * hazeRate)) * (0.45 + 0.55 * heightAtten), 0.0, 0.42);
-        gl_FragColor.rgb = mix(gl_FragColor.rgb, uHorizonColor, aerial);
-        `,
       );
   };
 
-  material.customProgramCacheKey = () => 'worldforge-pbr-triplanar-terrain-v3';
+  material.customProgramCacheKey = () => 'worldforge-pbr-triplanar-terrain-v10';
 
   return {
     material,
     uniforms,
     textures,
-    syncSpec: (spec, sunDir, horizonColor) => {
+    syncSpec: (spec, sunDir) => {
       uniforms.uCategory.value = CATEGORY_TO_INT[spec.geography.category];
       uniforms.uSeaLevel.value = spec.dimensions.seaLevelNormalized;
       uniforms.uMaxElev.value = spec.dimensions.maxElevationMeters;
@@ -728,9 +606,6 @@ export function createTerrainMaterial(
       uniforms.uMaterialVariation.value = spec.geography.materialVariation;
       uniforms.uWaterEnabled.value = spec.geography.waterEnabled ? 1 : 0;
       uniforms.uSunDir.value.copy(sunDir).normalize();
-      uniforms.uHorizonColor.value.copy(horizonColor);
-      uniforms.uAerialStrength.value = Math.max(0.15, Math.min(1.0, spec.environment.fogDensity * 1400));
-      uniforms.uWorldSize.value = spec.dimensions.sizeMeters;
     },
     setViewMode: (mode) => {
       uniforms.uViewMode.value = VIEWMODE_TO_INT[mode];

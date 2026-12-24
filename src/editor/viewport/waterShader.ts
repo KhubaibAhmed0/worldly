@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import { SKY_GLSL } from './skyShader';
+import { getRippleTexture, WATER_FLOW_GLSL } from './waterFlow';
 
 export type WaterSurfaceType = 'lake' | 'river' | 'ocean';
 
@@ -40,7 +42,7 @@ export const WATER_TYPE_CONFIGS: Record<WaterSurfaceType, WaterTypeConfig> = {
     reflectStrength: 0.56,
     distortion: 0.018,
     foamIntensity: 0.46,
-    clarityDepthMeters: 5.5,
+    clarityDepthMeters: 4.6,
     baseOpacity: 0.8,
   },
   ocean: {
@@ -85,6 +87,9 @@ export interface StylizedWaterUniforms {
   uHasPlanarReflect: { value: number };
   uTerrainDataTex: { value: THREE.Texture | null };
   uHasTerrainTex: { value: number };
+  uRippleTex: { value: THREE.Texture };
+  uFlowTex: { value: THREE.Texture | null };
+  uHasFlow: { value: number };
 }
 
 export interface WaterMaterialBundle {
@@ -139,7 +144,7 @@ export function deriveWaterDepthPalette(waterTintHex: string, type: WaterSurface
   return { shallow, mid, deep };
 }
 
-const SHARED_GLSL_NOISE = `
+export const WATER_NOISE_GLSL = `
 float wfHash21(vec2 p) {
   p = fract(p * vec2(127.1, 311.7));
   p += dot(p, p + 34.53);
@@ -217,11 +222,15 @@ export function createWaterMaterial(options: {
     uHasPlanarReflect: { value: 0 },
     uTerrainDataTex: { value: fallbackTex },
     uHasTerrainTex: { value: 0 },
+    uRippleTex: { value: getRippleTexture() },
+    uFlowTex: { value: fallbackTex },
+    uHasFlow: { value: 0 },
   };
 
   const material = new THREE.ShaderMaterial({
     transparent: true,
-    depthWrite: false,
+    // Air effects are traced from scene depth and must end at the surface, not at the lake bed
+    depthWrite: true,
     side: options.type === 'river' ? THREE.DoubleSide : THREE.FrontSide,
     polygonOffset: true,
     polygonOffsetFactor: -0.5,
@@ -230,6 +239,7 @@ export function createWaterMaterial(options: {
     vertexShader: `
       attribute float aDepth;
       attribute float aFlowRate;
+      attribute float aFade;
 
       uniform float uTime;
       uniform float uWaterType;
@@ -243,6 +253,7 @@ export function createWaterMaterial(options: {
       varying vec2 vUv;
       varying float vDepth;
       varying float vFlowRate;
+      varying float vFade;
       varying float vWaveCrest;
       varying vec4 vReflectCoord;
 
@@ -250,6 +261,7 @@ export function createWaterMaterial(options: {
         vUv = uv;
         vDepth = aDepth;
         vFlowRate = aFlowRate;
+        vFade = aFade;
 
         vec4 wp = modelMatrix * vec4(position, 1.0);
         float crest = 0.0;
@@ -327,31 +339,21 @@ export function createWaterMaterial(options: {
       varying vec2 vUv;
       varying float vDepth;
       varying float vFlowRate;
+      varying float vFade;
       varying float vWaveCrest;
       varying vec4 vReflectCoord;
 
-      ${SHARED_GLSL_NOISE}
+      ${WATER_NOISE_GLSL}
+      ${WATER_FLOW_GLSL}
+      ${SKY_GLSL}
 
       const mat2 ROT_A = mat2(0.848, 0.530, -0.530, 0.848);
-      const mat2 ROT_B = mat2(0.574, -0.819, 0.819, 0.574);
+      const float MIN_SKY_REFLECTION = 0.24;
       const mat2 ROT_C = mat2(-0.342, 0.940, -0.940, -0.342);
 
-      // Analytical sky + stylized cloud + solar disc matching proceduralAssets.ts sky dome
+      // The same sky as the dome, with a softer sun so it cannot burn white patches into the water
       vec3 evalAnalyticalSky(vec3 dir, vec3 sunDir) {
-        float h = max(dir.y, 0.0);
-        vec3 sky = mix(uHorizonColor, uSkyColor, pow(clamp(h, 0.0, 1.0), 0.32));
-
-        if (h > 0.02) {
-          vec2 cloudUv = dir.xz / (h + 0.18) * 0.92 + vec2(uTime * 0.006, uTime * 0.003);
-          float c1 = wfFbm2(cloudUv);
-          float cloudShape = smoothstep(0.44, 0.66, c1);
-          float horizonFade = smoothstep(0.02, 0.12, h) * (1.0 - smoothstep(0.68, 0.94, h));
-          float sunAlign = max(dot(dir, sunDir), 0.0);
-          vec3 cloudShadow = mix(uSkyColor * 0.55 + vec3(0.30), vec3(0.68, 0.82, 0.96), 0.52);
-          vec3 cloudLit = vec3(0.95, 0.96, 0.97) + vec3(0.08, 0.06, 0.03) * pow(sunAlign, 4.0);
-          sky = mix(sky, mix(cloudShadow, cloudLit, 0.52 + sunAlign * 0.25), cloudShape * horizonFade * 0.65);
-        }
-
+        vec3 sky = wfSkyColor(dir, sunDir, uSkyColor, uHorizonColor, uTime);
         float sunAmt = max(dot(dir, sunDir), 0.0);
         sky += uSunColor * (pow(sunAmt, 24.0) * 0.14 + pow(sunAmt, 180.0) * 0.35);
         return sky;
@@ -395,91 +397,70 @@ export function createWaterMaterial(options: {
         return skyCol;
       }
 
+      // River patterns in the river's own frame: across the channel, and in seconds of travel along it
+      vec4 wfRiverStreaks() {
+        return wfRipple(vec2((vUv.x - 0.5) * 1.3, (vUv.y - uTime) * 0.07));
+      }
+
       // Distance-adaptive multi-scale wave normal: broad swells from above, fine ripples only up close
       vec3 evalWaveNormalAndHeight(
-        vec2 wpXZ,
-        vec2 uv,
+        vec2 world,
+        vec3 flow,
+        vec4 phases,
         float closeDetail,
         float medDetail,
         float macroDetail,
         float aerialFactor,
-        float flowMult,
         out float waveVal,
         out float windPatch
       ) {
-        float t = uTime * uFlowSpeed;
+        windPatch = wfFbm2(world * 0.0085 + vec2(uTime * 0.013, -uTime * 0.010));
         vec2 grad = vec2(0.0);
-        float hSum = 0.5;
-        windPatch = wfFbm2(wpXZ * 0.0085 + vec2(t * 0.032, -t * 0.024));
+        float height = 0.0;
 
         if (uWaterType > 0.5 && uWaterType < 1.5) {
-          // RIVER: Directional downstream flow with distance-attenuated ripples
-          float flowT = uTime * uFlowSpeed * (0.85 + flowMult * 0.95);
-          vec2 flowP = vec2(uv.x * 2.1, uv.y * 0.68 - flowT);
-          vec3 w1 = wfNoiseD(flowP * vec2(1.25, 0.85));
-          grad += vec2(w1.y * 0.85, w1.z * 0.45);
-          hSum = w1.x;
-
+          // RIVER: everything rides the current; long streaks show its direction from further away
+          vec4 broad = wfFlowRipple(world, 17.0, flow.xy, phases);
+          vec4 streaks = wfRiverStreaks();
+          vec2 along = normalize(flow.xy + vec2(1e-4, 0.0));
+          grad = broad.xy * 0.62 + vec2(-along.y, along.x) * streaks.x * 0.6 + along * streaks.y * 0.25;
+          height = broad.z * 0.6 + streaks.z * 0.4;
           if (medDetail > 0.01) {
-            vec3 w2 = wfNoiseD(vec2(uv.x * 4.2 + w1.x * 0.35, uv.y * 1.55 - flowT * 1.42));
-            grad += vec2(w2.y * 0.48, w2.z * 0.30) * medDetail;
-            hSum = mix(hSum, hSum * 0.62 + w2.x * 0.38, medDetail);
+            vec4 medium = wfFlowRipple(world, 6.2, flow.xy, phases);
+            grad += medium.xy * 0.62 * medDetail;
+            height = mix(height, medium.z, 0.3 * medDetail);
           }
-
           if (uQualityTier > 0.5 && closeDetail > 0.01) {
-            vec3 w3 = wfNoiseD(vec2(uv.x * 8.5 - w1.x * 0.25, uv.y * 3.2 - flowT * 1.95));
-            grad += vec2(w3.y * 0.26, w3.z * 0.18) * closeDetail;
-            hSum = mix(hSum, hSum * 0.82 + w3.x * 0.18, closeDetail);
+            grad += wfFlowRipple(world, 2.3, flow.xy, phases).xy * 0.42 * closeDetail;
           }
-
-          float bankMask = 1.0 + smoothstep(0.28, 0.48, abs(uv.x - 0.5)) * 0.30;
-          float riverDistScale = mix(1.0, 0.30, aerialFactor);
-          vec2 worldPerturb = (ROT_A * grad) * uNormalStrength * bankMask * riverDistScale;
-          waveVal = clamp(hSum, 0.0, 1.0);
-          return normalize(vec3(-worldPerturb.x, 1.0, -worldPerturb.y));
-        }
-
-        // LAKE & OCEAN: 3 distinct wave scales that smoothly adapt to camera distance
-        float s = uWaveScale;
-
-        // Large-scale: broad, coherent swells visible smoothly at all altitudes
-        vec2 pLargeA = (ROT_C * wpXZ) * (s * 0.28) + vec2(t * 0.14, -t * 0.11);
-        vec3 nLargeA = wfNoiseD(pLargeA);
-        grad += (nLargeA.yz * ROT_C) * (0.44 * macroDetail);
-
-        vec2 pLargeB = (ROT_A * wpXZ) * (s * 0.58) + vec2(-t * 0.19, t * 0.15) + nLargeA.yz * 0.15;
-        vec3 nLargeB = wfNoiseD(pLargeB);
-        grad += (nLargeB.yz * ROT_A) * (0.36 * macroDetail);
-        hSum = nLargeA.x * 0.55 + nLargeB.x * 0.45;
-
-        // Medium-scale: gentle wave variation that fades out before high-altitude top-down views
-        if (medDetail > 0.01) {
-          vec2 pMed = (ROT_B * wpXZ) * (s * 1.42) + vec2(t * 0.32, t * 0.22) + nLargeB.yz * 0.14;
-          vec3 nMed = wfNoiseD(pMed);
-          grad += (nMed.yz * ROT_B) * (0.32 * medDetail);
-          hSum = mix(hSum, hSum * 0.78 + nMed.x * 0.22, medDetail);
-        }
-
-        // Small-scale: restrained capillary ripples visible primarily at close camera range
-        if (uQualityTier > 0.5 && closeDetail > 0.01) {
-          vec2 pSmall = (ROT_C * wpXZ) * (s * 3.15) + vec2(-t * 0.52, t * 0.38);
-          vec3 nSmall = wfNoiseD(pSmall);
-          grad += (nSmall.yz * ROT_C) * (0.24 * closeDetail);
-          hSum = mix(hSum, hSum * 0.88 + nSmall.x * 0.12, closeDetail);
+          grad *= (1.0 + flow.z * 1.1) * mix(1.0, 0.45, aerialFactor);
+        } else {
+          // LAKE & OCEAN: two crossing wind swells, with smaller waves that also drift on the current
+          vec2 wind = vec2(0.82, 0.57) * uTime * uFlowSpeed;
+          float tile = 6.5 / uWaveScale;
+          vec4 swellA = wfRipple((world - wind) / tile);
+          vec4 swellB = wfRipple(ROT_A * (world + wind.yx * vec2(-0.7, 0.8)) / (tile * 0.62));
+          grad = (swellA.xy * 0.85 + (swellB.xy * ROT_A) * 0.6) * macroDetail;
+          height = swellA.z * 0.6 + swellB.z * 0.4;
+          if (medDetail > 0.01) {
+            vec4 medium = wfFlowRipple(world - wind * 0.8, tile * 0.27, flow.xy, phases);
+            grad += medium.xy * 0.62 * medDetail;
+            height = mix(height, medium.z, 0.22 * medDetail);
+          }
+          if (uQualityTier > 0.5 && closeDetail > 0.01) {
+            grad += (wfFlowRipple(ROT_C * (world + wind * 0.5), tile * 0.095, ROT_C * flow.xy, phases).xy * ROT_C) * 0.5 * closeDetail;
+          }
+          grad *= 1.0 + flow.z * 1.4;
         }
 
         if (uQualityTier > 1.5 && closeDetail > 0.12) {
-          float microFade = smoothstep(0.12, 0.85, closeDetail);
-          vec2 pMicro = (ROT_A * wpXZ) * (s * 6.0) + vec2(t * 0.72, -t * 0.56);
-          vec3 nMicro = wfNoiseD(pMicro);
-          grad += (nMicro.yz * ROT_A) * (0.15 * microFade);
+          grad += wfFlowRipple(world, 1.15, flow.xy, phases).yx * 0.2 * smoothstep(0.12, 0.85, closeDetail);
         }
 
         // Attenuate normal strength smoothly with altitude/distance to eliminate aerial foil noise
         float windMod = 0.85 + 0.30 * smoothstep(0.25, 0.78, windPatch);
-        float distStrength = mix(1.0, 0.32, aerialFactor);
-        float strength = uNormalStrength * distStrength * windMod;
-        waveVal = clamp(hSum, 0.0, 1.0);
+        float strength = uNormalStrength * mix(1.0, 0.42, aerialFactor) * windMod;
+        waveVal = clamp(0.5 + height * 0.3, 0.0, 1.0);
         return normalize(vec3(-grad.x * strength, 1.0, -grad.y * strength));
       }
 
@@ -501,6 +482,9 @@ export function createWaterMaterial(options: {
         float depthM = (uWaterType > 1.5) ? openOceanDepth : max(vDepth * 14.0, 0.05);
         float terrainSlope = 0.12;
         bool insideTerrain = false;
+        vec3 flow = wfFlowAt(vWorldPos.xz / uWorldSize + 0.5);
+        flow.z = max(flow.z, vFlowRate);
+        vec4 phases = wfFlowPhases(vWorldPos.xz);
 
         if (uHasTerrainTex > 0.5) {
           vec2 tUv = vWorldPos.xz / uWorldSize + 0.5;
@@ -512,7 +496,7 @@ export function createWaterMaterial(options: {
             float exactDepth = vWorldPos.y - bedY;
             if (uWaterType > 0.5 && uWaterType < 1.5) {
               float bankT = 1.0 - smoothstep(0.18, 0.50, abs(vUv.x - 0.5));
-              depthM = max(0.04, max(exactDepth, bankT * 2.8));
+              depthM = max(0.04, max(exactDepth, bankT * bankT * 5.5));
             } else if (uWaterType > 1.5) {
               // Smoothly blend terrain-grid perimeter depth into open ocean so zero square seam appears from Map view
               float edgeDist = min(min(tUv.x, 1.0 - tUv.x), min(tUv.y, 1.0 - tUv.y));
@@ -534,12 +518,12 @@ export function createWaterMaterial(options: {
         float windPatch = 0.5;
         vec3 N = evalWaveNormalAndHeight(
           vWorldPos.xz,
-          vUv,
+          flow,
+          phases,
           closeDetail,
           medDetail,
           macroDetail,
           aerialFactor,
-          vFlowRate,
           waveVal,
           windPatch
         );
@@ -561,15 +545,12 @@ export function createWaterMaterial(options: {
         // Subtle sunlit underwater caustics in clear close/medium shallows (faded out from high altitude)
         float causticRange = closeDetail + 0.30 * medDetail;
         if (uQualityTier > 0.5 && causticRange > 0.02 && depthM < uClarityDepth * 1.15) {
-          float cScale = (uWaterType > 0.5 && uWaterType < 1.5) ? 0.28 : 0.15;
-          vec2 cUv = (uWaterType > 0.5 && uWaterType < 1.5)
-            ? vec2(vUv.x * 4.0, vUv.y * 1.4 - uTime * uFlowSpeed * 1.05)
-            : vWorldPos.xz * cScale;
-          float ca1 = abs(wfNoiseD(cUv + vec2(uTime * 0.32, uTime * 0.21)).x - 0.5);
-          float ca2 = abs(wfNoiseD(ROT_B * cUv * 1.35 - vec2(uTime * 0.26, -uTime * 0.35)).x - 0.5);
-          float causticWeb = pow(clamp(1.0 - min(ca1, ca2) * 3.6, 0.0, 1.0), 3.0);
+          // Light focused on the bed: bright only where two drifting wave patterns crest together
+          float causticA = wfFlowRipple(vWorldPos.xz, 13.0, flow.xy, phases).z;
+          float causticB = wfRipple(ROT_A * (vWorldPos.xz + uTime * vec2(0.5, -0.35)) / 9.0).z;
+          float causticWeb = smoothstep(0.05, 0.75, min(causticA, causticB) + 0.12);
           float shallowMask = smoothstep(0.12, 0.9, depthM) * exp(-depthM * 0.28) * min(causticRange, 1.0);
-          waterBody += vec3(0.12, 0.34, 0.36) * causticWeb * shallowMask * max(L.y, 0.25);
+          waterBody += vec3(0.10, 0.26, 0.27) * causticWeb * shallowMask * max(L.y, 0.25);
         }
 
         // Restrained turquoise subsurface scatter on shallow edges and sunlit wave crests
@@ -578,37 +559,39 @@ export function createWaterMaterial(options: {
         waterBody += uShallowColor * vec3(0.36, 0.86, 0.84) * sssFactor * (0.16 + 0.10 * vWaveCrest) * mix(1.0, 0.55, aerialFactor);
 
         // --- 4. Dynamic Planar Reflection + 3D Heightmap/Sky Fallback ---
-        vec3 R = reflect(-V, N);
-        vec3 fallbackRefl = evalFallbackReflection(vWorldPos, R, L);
-        vec3 reflColor = fallbackRefl;
+        // From above, ripples would shatter mirrored clouds into white flecks, so only broad waves bend them
+        float steepness = smoothstep(0.25, 0.75, V.y);
+        vec3 R = reflect(-V, normalize(mix(N, vec3(0.0, 1.0, 0.0), 0.9 * steepness)));
+        vec3 reflColor = vec3(0.0);
+        float planarWeight = 0.0;
 
         if (uHasPlanarReflect > 0.5 && vReflectCoord.w > 0.001) {
-          // Height match ensures the planar render target only maps onto water at the reflected elevation
-          float planeDelta = abs(vWorldPos.y - uReflectPlaneY);
-          float planeMatch = exp(-planeDelta * 0.18);
-
+          // The mirror image is exact only at its own water level; rivers above or below it fade out
+          float planeMatch = 1.0 - smoothstep(0.6, 6.0, abs(vWorldPos.y - uReflectPlaneY));
           vec2 projUv = vReflectCoord.xy / vReflectCoord.w;
           float shoreDamp = mix(0.22, 1.0, smoothstep(0.0, 2.2, depthM));
           float distDistort = mix(1.0, 0.35, aerialFactor);
-          vec2 distort = vec2(N.x, N.z * 1.25) * uDistortion * shoreDamp * distDistort;
-          vec2 reflUv = projUv + distort;
+          vec2 reflUv = projUv + vec2(N.x, N.z * 1.25) * uDistortion * shoreDamp * distDistort * 1.6;
 
-          // Smoothly fade to analytical reflection near screen borders to avoid UV clamp stretching
-          float borderX = smoothstep(0.0, 0.045, reflUv.x) * smoothstep(1.0, 0.955, reflUv.x);
-          float borderY = smoothstep(0.0, 0.045, reflUv.y) * smoothstep(1.0, 0.955, reflUv.y);
-          float planarWeight = planeMatch * borderX * borderY;
-
+          // The image is drawn slightly wider than the screen, so only its very edge needs hiding
+          vec2 border = smoothstep(vec2(0.0), vec2(0.015), min(reflUv, 1.0 - reflUv));
+          planarWeight = planeMatch * border.x * border.y;
           if (planarWeight > 0.01) {
-            vec2 safeUv = clamp(reflUv, vec2(0.003), vec2(0.997));
-            vec3 planarSample = texture2D(uReflectMap, safeUv).rgb;
-            planarSample = max(planarSample, vec3(0.0));
-            reflColor = mix(fallbackRefl, planarSample, planarWeight);
+            // Rough and distant water blurs its reflection instead of breaking it into glitter
+            float blur = (0.3 + 1.7 * flow.z + 1.3 * aerialFactor) * (0.5 + 0.25 * uQualityTier);
+            reflColor = max(textureLod(uReflectMap, reflUv, blur).rgb, vec3(0.0));
           }
+        }
+        if (planarWeight < 0.99) {
+          reflColor = mix(evalFallbackReflection(vWorldPos, R, L), reflColor, planarWeight);
         }
 
         // Softly compress bright reflection highlights so reflections never wash out water colour
         reflColor = reflColor / (vec3(1.0) + reflColor * 0.38);
         reflColor = mix(reflColor, mix(reflColor, waterBody * 1.35, 0.22), aerialFactor);
+
+        // Looking down into the water, mirrored clouds take on its color instead of greying it
+        reflColor *= mix(vec3(1.0), vec3(0.42, 0.90, 1.15), smoothstep(0.08, 0.45, V.y));
 
         // --- 5. Balanced Schlick Fresnel + Distance-Adaptive Sun Specular ---
         float NdotV = clamp(dot(N, V), 0.0, 1.0);
@@ -618,6 +601,8 @@ export function createWaterMaterial(options: {
         float reflDistScale = mix(1.0, 0.52, aerialFactor);
         float reflCap = mix(0.66, 0.30, aerialFactor);
         float reflMix = clamp(fresnel * uReflectStrength * reflDistScale * reflShallowAtten, 0.02, reflCap);
+        // Real water mirrors only 2% straight down, which reads as a flat sheet; keep the sky faintly visible
+        reflMix = max(reflMix, MIN_SKY_REFLECTION * reflShallowAtten * (1.0 - 0.7 * flow.z));
 
         vec3 color = mix(waterBody, reflColor, reflMix);
 
@@ -627,41 +612,52 @@ export function createWaterMaterial(options: {
         float sunVis = smoothstep(0.02, 0.16, L.y);
         float specSharp = pow(NdotH, mix(180.0, 260.0, closeDetail)) * (0.48 * closeDetail + 0.12 * medDetail) * (1.0 - aerialFactor * 0.85);
         float specSoft = pow(NdotH, mix(26.0, 52.0, closeDetail)) * mix(0.13, 0.04, aerialFactor);
-        float specEnergy = clamp((specSharp + specSoft) * sunVis, 0.0, 0.62);
+        // Seen from above, sun glints would cover the water in white specks
+        float specEnergy = clamp((specSharp + specSoft) * sunVis * (1.0 - 0.85 * overhead) * (1.0 - 0.7 * flow.z), 0.0, 0.4);
         color += uSunColor * specEnergy;
 
         // --- 6. Subtle, Localized Shoreline, Rock-Contact & Rapids Foam ---
         float foam = 0.0;
         if (uFoamIntensity > 0.01) {
-          float fNoiseA = wfFbm2(vWorldPos.xz * 0.14 + vec2(uTime * 0.12, -uTime * 0.09));
-          float fNoiseB = wfNoiseD(vWorldPos.xz * 0.36 - vec2(uTime * 0.18, uTime * 0.14)).x;
+          float lace = mix(
+            wfFlowRipple(vWorldPos.xz, 11.0, flow.xy, phases).w,
+            wfFlowRipple(vWorldPos.xz, 4.3, flow.xy, phases).w,
+            0.4 * medDetail
+          );
           float shorePatch = smoothstep(0.46, 0.78, wfFbm2(vWorldPos.xz * 0.045 + vec2(uTime * 0.03, -uTime * 0.02)));
-          float organicMask = smoothstep(0.42, 0.78, fNoiseA * 0.65 + fNoiseB * 0.35);
+          float organicMask = smoothstep(0.25, 0.75, lace);
+          // White water below falls and in rapids: closed foam at the core, breaking into drifting lace
+          float churn = smoothstep(0.12, 0.95, flow.z);
           float foamAerialAtten = mix(1.0, 0.45, aerialFactor);
 
           if (uWaterType > 0.5 && uWaterType < 1.5) {
-            float bankEdge = smoothstep(0.36, 0.49, abs(vUv.x - 0.5));
-            float rapids = smoothstep(0.45, 1.0, vFlowRate);
-            float streak = wfFbm2(vec2(vUv.x * 6.0, vUv.y * 1.15 - uTime * uFlowSpeed * 1.55));
-            float bankFoam = bankEdge * smoothstep(0.50, 0.82, streak) * 0.30;
-            float rapidFoam = rapids * smoothstep(0.52, 0.84, streak + waveVal * 0.18) * 0.55;
-            foam = clamp((bankFoam + rapidFoam) * uFoamIntensity * mix(1.0, 0.65, aerialFactor), 0.0, 0.62);
+            float streakLace = wfRiverStreaks().w;
+            float bankEdge = smoothstep(0.34, 0.47, abs(vUv.x - 0.5));
+            float bankFoam = bankEdge * smoothstep(0.45, 0.9, streakLace) * 0.22;
+            float cover = 1.0 - churn * 0.55;
+            // Far away the pattern would shrink to specks, so it dissolves into an even brightness
+            float patternDetail = 1.0 - 0.85 * smoothstep(90.0, 380.0, camDist);
+            float pattern = mix(0.62, mix(lace, streakLace, 0.75), patternDetail);
+            float rapidFoam = smoothstep(cover, cover + 0.6, pattern) * 0.85;
+            foam = clamp((bankFoam + rapidFoam) * uFoamIntensity * 1.5 * mix(1.0, 0.45, aerialFactor), 0.0, 0.5);
           } else {
             // Lake & Ocean: delicate, broken wisps localized to shallow pockets and steep rocky contact
             float shoreSpan = mix(1.15, 0.85, aerialFactor);
             float shoreZone = smoothstep(0.08, 0.32, depthM) * (1.0 - smoothstep(0.32, shoreSpan, depthM));
-            float lapWave = sin(depthM * 3.2 - uTime * 1.7 + fNoiseA * 4.2) * 0.5 + 0.5;
+            float lapWave = sin(depthM * 3.2 - uTime * 1.7 + lace * 4.2) * 0.5 + 0.5;
             float shoreFoam = shoreZone * shorePatch * smoothstep(0.54, 0.86, lapWave * 0.52 + organicMask * 0.58) * 0.55;
 
             float rockContact = smoothstep(0.30, 0.64, terrainSlope) * smoothstep(0.06, 0.28, depthM) * (1.0 - smoothstep(0.28, 1.75, depthM));
-            float rockFoam = rockContact * smoothstep(0.38, 0.74, fNoiseA * 0.58 + fNoiseB * 0.42) * 0.68;
+            float rockFoam = rockContact * smoothstep(0.3, 0.8, lace) * 0.68;
 
             float whitecap = 0.0;
             if (uWaterType > 1.5 && uQualityTier > 0.5) {
               whitecap = smoothstep(0.80, 0.96, vWaveCrest * 0.45 + waveVal * 0.60) * organicMask * 0.18 * medDetail;
             }
 
-            foam = clamp((shoreFoam + rockFoam + whitecap) * uFoamIntensity * foamAerialAtten, 0.0, 0.56);
+            float cover = 1.0 - churn * 0.65;
+            float poolFoam = smoothstep(cover, cover + 0.45, lace) * 0.9;
+            foam = clamp((shoreFoam + rockFoam + whitecap + poolFoam) * uFoamIntensity * foamAerialAtten, 0.0, 0.56);
           }
 
           vec3 foamTint = mix(uShallowColor * 0.45 + vec3(0.55), vec3(0.93, 0.97, 0.99), 0.68);
@@ -699,6 +695,12 @@ export function createWaterMaterial(options: {
           }
         }
 
+        // Opacity was tuned for display-space blending; the HDR scene target blends in linear light,
+        // where the same value would let far more of a bright lake bed through
+        alpha = 1.0 - pow(1.0 - alpha, mix(1.4, 3.2, alpha));
+        alpha *= 1.0 - vFade;
+        if (alpha < 0.02) discard;
+
         gl_FragColor = vec4(color, alpha);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
@@ -718,260 +720,4 @@ export function createWaterMaterial(options: {
     },
     dispose: () => material.dispose(),
   };
-}
-
-export interface WaterfallMaterialUniforms {
-  uTime: { value: number };
-  uWaterColor: { value: THREE.Color };
-  uFoamColor: { value: THREE.Color };
-  uSunDir: { value: THREE.Vector3 };
-  uSunColor: { value: THREE.Color };
-}
-
-export function createWaterfallMaterial(waterTintHex = '#15a6e0'): {
-  material: THREE.ShaderMaterial;
-  uniforms: WaterfallMaterialUniforms;
-} {
-  const palette = deriveWaterDepthPalette(waterTintHex, 'river');
-  const uniforms: WaterfallMaterialUniforms = {
-    uTime: { value: 0 },
-    uWaterColor: { value: palette.shallow.clone().lerp(new THREE.Color('#5ecbe8'), 0.35) },
-    uFoamColor: { value: new THREE.Color('#f0f9ff') },
-    uSunDir: { value: new THREE.Vector3(0.5, 0.6, 0.5).normalize() },
-    uSunColor: { value: new THREE.Color('#fff6dc') },
-  };
-
-  const material = new THREE.ShaderMaterial({
-    transparent: true,
-    depthWrite: false,
-    side: THREE.DoubleSide,
-    uniforms: uniforms as unknown as Record<string, THREE.IUniform>,
-    vertexShader: `
-      uniform float uTime;
-      varying vec2 vUv;
-      varying vec3 vWorldPos;
-      varying vec3 vWorldNormal;
-
-      void main() {
-        vUv = uv;
-        vec3 pos = position;
-        // Subtle organic curtain billow & pulsing cascade surge
-        float fallT = 1.0 - uv.y;
-        float surge = sin(fallT * 10.0 - uTime * 6.5 + uv.x * 5.0) * 0.28 * sin(fallT * 3.14159);
-        pos += normal * surge;
-
-        vec4 wp = modelMatrix * vec4(pos, 1.0);
-        vWorldPos = wp.xyz;
-        vWorldNormal = normalize(mat3(modelMatrix) * normal);
-        gl_Position = projectionMatrix * viewMatrix * wp;
-      }
-    `,
-    fragmentShader: `
-      uniform float uTime;
-      uniform vec3 uWaterColor;
-      uniform vec3 uFoamColor;
-      uniform vec3 uSunDir;
-      uniform vec3 uSunColor;
-
-      varying vec2 vUv;
-      varying vec3 vWorldPos;
-      varying vec3 vWorldNormal;
-
-      ${SHARED_GLSL_NOISE}
-
-      void main() {
-        // Organic ragged edge silhouette instead of straight rectangular ribbon
-        float edgeNoise = wfNoiseD(vec2(vUv.x * 5.0, vUv.y * 3.5 + uTime * 2.1)).x * 0.14;
-        float edgeFade = smoothstep(0.0, 0.19 + edgeNoise, vUv.x) * smoothstep(1.0, 0.81 - edgeNoise, vUv.x);
-        if (edgeFade < 0.01) discard;
-
-        // Gravity-accelerated downward cascade (slower at crest, faster rushing jets toward base)
-        float fallAccel = mix(1.0, 1.65, 1.0 - vUv.y);
-        vec2 jetA = vec2(vUv.x * 7.5, vUv.y * 2.2 + uTime * 2.6 * fallAccel);
-        vec2 jetB = vec2(vUv.x * 15.0 + 2.3, vUv.y * 4.5 + uTime * 3.9 * fallAccel);
-        vec2 mistStream = vec2(vUv.x * 4.2 - 1.1, vUv.y * 1.4 + uTime * 1.65);
-
-        vec3 nA = wfNoiseD(jetA);
-        vec3 nB = wfNoiseD(jetB);
-        float nM = wfNoiseD(mistStream).x;
-
-        float streaks = nA.x * 0.52 + nB.x * 0.34 + nM * 0.14;
-        float crestFoam = smoothstep(0.80, 0.99, vUv.y) * (0.65 + 0.35 * nA.x);
-        float plungeChurn = smoothstep(0.34, 0.0, vUv.y) * (0.72 + 0.28 * nB.x);
-        float coreJets = smoothstep(0.42, 0.78, streaks);
-
-        float foam = clamp(coreJets * 0.82 + crestFoam * 0.85 + plungeChurn * 0.95, 0.0, 1.0);
-
-        // Directional sunlit shading & shimmering specular on plunging water surface
-        vec3 N = normalize(vWorldNormal + vec3(nA.y * 0.25, nB.z * 0.15, nA.z * 0.25));
-        vec3 V = normalize(cameraPosition - vWorldPos);
-        vec3 L = normalize(uSunDir);
-        vec3 H = normalize(L + V);
-        float lit = 0.58 + 0.52 * max(dot(N, L), 0.0);
-        float spec = pow(max(dot(N, H), 0.0), 48.0) * 0.75;
-        float fresnel = pow(1.0 - abs(dot(N, V)), 2.5);
-
-        vec3 baseCol = mix(uWaterColor, uFoamColor, foam);
-        vec3 col = baseCol * lit + uSunColor * spec + uFoamColor * fresnel * 0.22;
-
-        float topFeather = smoothstep(1.0, 0.94, vUv.y);
-        float botFeather = smoothstep(0.0, 0.08, vUv.y);
-        float alpha = edgeFade * mix(0.55, 0.94, foam) * mix(0.65, 1.0, topFeather) * mix(0.75, 1.0, botFeather);
-
-        gl_FragColor = vec4(col, alpha);
-        #include <tonemapping_fragment>
-        #include <colorspace_fragment>
-      }
-    `,
-  });
-
-  return { material, uniforms };
-}
-
-/**
- * Animated turbulent impact-pool foam shader replacing flat static splash circles.
- */
-export function createWaterfallSplashMaterial(): {
-  material: THREE.ShaderMaterial;
-  uniforms: { uTime: { value: number }; uSunColor: { value: THREE.Color } };
-} {
-  const uniforms = {
-    uTime: { value: 0 },
-    uSunColor: { value: new THREE.Color('#fff6dc') },
-  };
-
-  const material = new THREE.ShaderMaterial({
-    transparent: true,
-    depthWrite: false,
-    side: THREE.DoubleSide,
-    polygonOffset: true,
-    polygonOffsetFactor: -1,
-    polygonOffsetUnits: -2,
-    uniforms,
-    vertexShader: `
-      varying vec2 vUv;
-      void main() {
-        vUv = uv;
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-      }
-    `,
-    fragmentShader: `
-      uniform float uTime;
-      uniform vec3 uSunColor;
-      varying vec2 vUv;
-
-      ${SHARED_GLSL_NOISE}
-
-      void main() {
-        vec2 centered = vUv * 2.0 - 1.0;
-        float r = length(centered);
-        if (r > 1.0) discard;
-
-        float angle = atan(centered.y, centered.x);
-        // Expanding radial turbulence ripples moving outward from waterfall impact core
-        float radialFlow = r * 4.5 - uTime * 2.3;
-        float n1 = wfFbm2(vec2(cos(angle) * 2.2 + r * 3.5, sin(angle) * 2.2 + r * 3.5) - centered * uTime * 0.9);
-        float n2 = wfNoiseD(centered * 7.5 - normalize(centered + vec2(1e-4)) * uTime * 2.6).x;
-
-        float ringWave = sin(radialFlow * 3.14159 + n1 * 4.0) * 0.5 + 0.5;
-        float coreBoil = smoothstep(0.58, 0.06, r) * (0.72 + 0.28 * n2);
-        float outerRings = smoothstep(0.98, 0.30, r) * smoothstep(0.36, 0.78, ringWave * 0.6 + n1 * 0.55);
-
-        float foam = clamp(coreBoil + outerRings * 0.72, 0.0, 1.0);
-        float softEdge = smoothstep(1.0, 0.45, r + (n1 - 0.5) * 0.28);
-        float alpha = foam * softEdge * 0.86;
-        if (alpha < 0.015) discard;
-
-        vec3 col = mix(vec3(0.76, 0.91, 0.97), vec3(0.97, 0.995, 1.0) * (0.85 + 0.15 * uSunColor), foam);
-        gl_FragColor = vec4(col, alpha);
-        #include <tonemapping_fragment>
-        #include <colorspace_fragment>
-      }
-    `,
-  });
-
-  return { material, uniforms };
-}
-
-/**
- * GPU-driven splash droplets & rising atmospheric mist particle shader for waterfall bases.
- * Zero per-frame CPU loop: ballistic motion and mist billow animate entirely on the GPU via uTime.
- */
-export function createWaterfallMistMaterial(): {
-  material: THREE.ShaderMaterial;
-  uniforms: {
-    uTime: { value: number };
-    uPixelRatio: { value: number };
-    uSunColor: { value: THREE.Color };
-  };
-} {
-  const uniforms = {
-    uTime: { value: 0 },
-    uPixelRatio: { value: 1 },
-    uSunColor: { value: new THREE.Color('#fff6dc') },
-  };
-
-  const material = new THREE.ShaderMaterial({
-    transparent: true,
-    depthWrite: false,
-    uniforms,
-    vertexShader: `
-      attribute vec3 aVelocity;
-      attribute vec3 aParams; // x = phase [0..1], y = lifetime sec, z = kind (0 = droplet, 1 = mist)
-
-      uniform float uTime;
-      uniform float uPixelRatio;
-
-      varying float vAlpha;
-      varying float vKind;
-
-      void main() {
-        float life = max(aParams.y, 0.6);
-        float age = fract(uTime / life + aParams.x);
-        float t = age * life;
-        float kind = aParams.z;
-        vKind = kind;
-
-        vec3 pos = position;
-        if (kind < 0.5) {
-          // Ballistic water splash droplet arc
-          pos += aVelocity * t + vec3(0.0, -9.2 * t * t, 0.0);
-          vAlpha = smoothstep(0.0, 0.12, age) * (1.0 - smoothstep(0.55, 1.0, age)) * 0.78;
-        } else {
-          // Buoyant rising mist puff with gentle sideways drift
-          float drift = sin(uTime * 0.9 + aParams.x * 12.0) * 1.8 * age;
-          pos += aVelocity * (t * 0.6) + vec3(drift, t * 2.6, -drift * 0.6);
-          vAlpha = smoothstep(0.0, 0.22, age) * (1.0 - smoothstep(0.45, 1.0, age)) * 0.44;
-        }
-
-        vec4 mvPos = modelViewMatrix * vec4(pos, 1.0);
-        gl_Position = projectionMatrix * mvPos;
-
-        float baseSize = kind < 0.5 ? mix(30.0, 52.0, age) : mix(120.0, 270.0, age);
-        gl_PointSize = clamp((baseSize * uPixelRatio) / max(-mvPos.z, 8.0), 1.5, 112.0);
-      }
-    `,
-    fragmentShader: `
-      uniform vec3 uSunColor;
-      varying float vAlpha;
-      varying float vKind;
-
-      void main() {
-        vec2 p = gl_PointCoord * 2.0 - 1.0;
-        float r2 = dot(p, p);
-        if (r2 > 1.0) discard;
-
-        float falloff = vKind < 0.5
-          ? smoothstep(1.0, 0.12, r2)
-          : pow(1.0 - r2, 1.9);
-
-        vec3 col = mix(vec3(0.84, 0.94, 1.0), vec3(0.98, 0.995, 1.0) * (0.88 + 0.12 * uSunColor), 0.7);
-        gl_FragColor = vec4(col, falloff * vAlpha);
-        #include <tonemapping_fragment>
-        #include <colorspace_fragment>
-      }
-    `,
-  });
-
-  return { material, uniforms };
 }

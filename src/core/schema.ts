@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 export const SCHEMA_VERSION = '1.0.0' as const;
-export const GENERATOR_VERSION = '0.4.0' as const;
+export const GENERATOR_VERSION = '0.5.0' as const;
 
 export const BIOME_IDS = [
   'deep_water',

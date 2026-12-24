@@ -18,11 +18,14 @@ WorldForge enforces a strict separation between the engine-agnostic world core/g
    - `settlements.ts`: Suitability site search, terraced plateau flattening, and deterministic medieval building/fortification placement.
    - `roads.ts`: Least-cost A* pathfinding over slope/water/river cost grids with road junction reuse and Chaikin smoothing.
    - `scatter.ts`: World-space clustered forest groves and geological rock formations constrained by biome, slope, region multipliers, and exclusion masks into transferable typed arrays.
+   - `vegetation/`: Seeded plant growth without Three.js: fractal trees, space colonization, a small shape grammar, and the species parameters. `viewport/vegetation.ts` turns the results into near and far models.
    - `pipeline.ts`, `worker.ts`, `workerClient.ts`: Full generation DAG offloaded to a Web Worker with zero-copy `ArrayBuffer` transfers.
 3. **AI Interpretation (`src/ai/`)** — Planned for Phase 4.
    - Provider-agnostic adapter targeting OpenRouter `:free` models (e.g. DeepSeek), Gemini, and an offline rule fallback. Produces untrusted `WorldAction[]` batches validated by `src/core/actions.ts`.
 4. **Editor (`src/editor/`)**
    - `state/useWorldStore.ts`: Zustand store with bounded Undo/Redo history (50 snapshots), Zod-gated updates, and `localStorage` draft persistence.
+   - `viewport/lightingPipeline.ts`: Draws the scene to an HDR target, traces ambient occlusion and sunlit air from its depth in one low-resolution pass (`lightingShaders.ts`), then tone maps to the screen. `sunShadows.ts` owns the whole-world and near-camera shadow maps; `sceneLighting.ts` hooks haze, shadows and occlusion into every lit material. Any new lit material must call `injectSceneLighting`.
+   - `viewport/waterFlow.ts`: Puts the currents from `generation/flowField.ts` (which only reads the finished world) into a texture that carries every water pattern. `waterMeshes.ts` builds all water surfaces; `waterReflection.ts` mirrors the one water body that looks largest, and skips the pass when none is visible or the view is too steep. Water then evaluates the sky from `skyShader.ts`, the same code the sky dome uses, so clouds stay in place.
    - `viewport/ViewportController.ts`: Pure imperative Three.js controller with `8×8` chunked terrain meshes, shared LOD 0/1/2 index buffers, crack-free chunk skirts, per-chunk frustum culling, `4×4` chunked instanced scatter, explicit `.dispose()` lifecycle, and raycast inspection/selection.
    - `ui/`: React + Tailwind studio panels (`TopBar`, `HierarchyPanel`, `ViewportCanvas`, `InspectorPanel`, `EditorShell`) with deferred-commit World Size slider, S/M/L/XL presets, and live geographical region telemetry.
 5. **Export System (`src/export/`)** — Planned for Phase 5.

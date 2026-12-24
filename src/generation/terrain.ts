@@ -1,3 +1,4 @@
+import { buttressFactor, MIN_PEAK_FALLOFF, createButtress, type PeakButtress } from './buttress';
 import { createNoise2D, type NoiseFunction2D } from 'simplex-noise';
 import {
   REFERENCE_WORLD_SIZE_METERS,
@@ -34,6 +35,7 @@ interface MacroMassifPeak {
   rAcross: number;
   height: number;
   sharpness: number;
+  buttress: PeakButtress;
 }
 
 interface MacroLateralSpur {
@@ -319,6 +321,7 @@ function createRangeChain(
       rAcross: spineWidth * (0.86 + rng() * 0.46),
       height: spineHeight * centerBias * (0.86 + rng() * 0.36),
       sharpness: 1.12 + rng() * 0.48,
+      buttress: createButtress(angle + tAlong * 9 + i * 2.3),
     });
   }
 
@@ -761,7 +764,10 @@ function evaluateRangeChain(range: MacroRangeChain, wx: number, wz: number): voi
     const p = range.peaks[i]!;
     const pa = (along - p.tAlong * range.halfLen) / p.rAlong;
     const pb = ((across - p.offsetAcross) * invAsym) / p.rAcross;
-    const d2 = pa * pa + pb * pb;
+    // Uneven buttresses around the summit keep peaks from reading as cones
+    const raw = pa * pa + pb * pb;
+    if (raw > 14.2 || p.height <= peakMass * (1 + raw * MIN_PEAK_FALLOFF)) continue;
+    const d2 = raw * buttressFactor(p.buttress, pa, pb, raw);
     if (d2 > 6.5) continue;
     const base = 1 + d2 * 1.38;
     const massif = p.height / (base * (1 + (p.sharpness - 1) * (Math.sqrt(base) - 1) * 1.7));
@@ -853,8 +859,10 @@ function evaluateCoreComposition(
   warpNoise: NoiseFunction2D,
 ): MacroSample {
   const seaLevel = spec.dimensions.seaLevelNormalized;
-  const warpX = warpNoise(ux * 1.9, uz * 1.9) * 0.068;
-  const warpZ = warpNoise(ux * 1.9 + 9.4, uz * 1.9 - 5.1) * 0.068;
+  // The finer warp octave breaks peak outlines into irregular shoulders instead of round cones
+  const fineWarp = warpNoise(ux * 6.3 + 2.7, uz * 6.3) * 0.022;
+  const warpX = warpNoise(ux * 1.9, uz * 1.9) * 0.068 + fineWarp;
+  const warpZ = warpNoise(ux * 1.9 + 9.4, uz * 1.9 - 5.1) * 0.068 - fineWarp;
   const wx = ux + warpX;
   const wz = uz + warpZ;
 

@@ -14,11 +14,14 @@ All core and generation tests run deterministically in Node via Vitest (`tests/`
 | `tests/benchmarks.test.ts` | All 4 landscape benchmarks generate distinct deterministic topographies, `waterEnabled: false` enforces strictly zero water/lakes/rivers/waterfalls, cliff waterfall detector catches steep plunges and ignores gentle streams. |
 | `tests/actions.test.ts` | All 9 `WorldAction` types, entity `locked` enforcement, atomic batch rollback on partial failure, cascading road cleanup on unlocked settlement deletion. |
 | `tests/worldStore.test.ts` | Worker-only startup, spec/world pairing, superseded-request handling, lighting edits without regeneration, undo mid-generation, worker crash recovery. |
+| `tests/lighting.test.ts` | Lighting cost per preset within shader loop limits, three.js shader hooks still present, sun-first light order, camera shadow map redraw distance and high-altitude cutoff. |
+| `tests/waterFlow.test.ts` | Deterministic read-only currents, downstream flow, faster outer bends, self-overlapping rivers as pools, waterfall churn, seamless ripples, reflections only for visible water, one sky shared by dome and water. |
+| `tests/worldVisuals.test.ts` | Deterministic crest, gully and mesa sculpting within [0, 1], species per landscape, lighter distant models, unobstructed opening camera on dry ground. |
 
 ## Verification Pipeline
 
 1. `pnpm.cmd typecheck` (`tsc --noEmit`)
-2. `pnpm.cmd test` (Vitest — 51 tests across 11 files)
+2. `pnpm.cmd test` (Vitest — 80 tests across 16 files)
 3. `pnpm.cmd build` (production Vite + Web Worker bundle)
 4. Live WebGL multi-benchmark visual inspection across Alpine, Temperate, Desert Canyon, and Tropical landscapes.
 

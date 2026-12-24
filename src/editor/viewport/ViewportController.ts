@@ -14,28 +14,49 @@ import {
   type ViewportMode,
   type WorldSpec,
 } from '../../core';
-import { evaluateRegionWeight } from '../../generation';
+import { buildFlowField, evaluateRegionWeight } from '../../generation';
 import type { TerrainSample } from '../state/useWorldStore';
+import { LightingPipeline } from './lightingPipeline';
+import { createSceneUniforms, injectSceneLighting } from './sceneLighting';
+import { SunShadows } from './sunShadows';
 import {
   createBuildingGeometryMap,
-  createBushGeometry,
   createGrassTuftGeometry,
   createGrassTuftMaterial,
-  createOakGeometry,
-  createPineGeometry,
-  createRockGeometry,
   createSkyDome,
   getSkyPaletteForCategory,
 } from './proceduralAssets';
+import { TerrainDetailManager } from './terrainDetail';
 import { createTerrainMaterial, type TerrainMaterialBundle } from './terrainShader';
+import { createFoliageMaterials, type FoliageMaterials } from './foliageMaterials';
+import {
+  createScatterAssets,
+  disposeScatterAssets,
+  type ScatterAsset,
+  type ScatterModel,
+} from './vegetation';
+import { findVista } from './vistaCamera';
 import { WaterReflectionManager } from './waterReflection';
 import {
   createWaterMaterial,
+  type WaterMaterialBundle,
+} from './waterShader';
+import {
   createWaterfallMaterial,
   createWaterfallMistMaterial,
   createWaterfallSplashMaterial,
-  type WaterMaterialBundle,
-} from './waterShader';
+} from './waterfallShader';
+import {
+  buildLakeGeometry,
+  buildOceanGeometry,
+  buildPoolGeometry,
+  buildRiverGeometry,
+  buildWaterfallGeometries,
+  findRiverSurfaces,
+  markRiverCells,
+} from './waterMeshes';
+import { sampleTerrainHeightNormalized } from './terrainHeight';
+import { createFlowTexture } from './waterFlow';
 import {
   buildTerrainWaterMap,
   detectReflectionPlanes,
@@ -45,175 +66,6 @@ import {
 export interface ViewportCallbacks {
   onHoverSample?: (sample: TerrainSample | null) => void;
   onSelectEntity?: (entity: SelectedEntity) => void;
-}
-
-function sampleTerrainHeightNormalized(world: GeneratedWorld, nx: number, nz: number): number {
-  const { resolution, heights } = world.terrain;
-  const fx = Math.max(0, Math.min(resolution - 1, nx * (resolution - 1)));
-  const fz = Math.max(0, Math.min(resolution - 1, nz * (resolution - 1)));
-  const x0 = Math.floor(fx);
-  const z0 = Math.floor(fz);
-  const x1 = Math.min(resolution - 1, x0 + 1);
-  const z1 = Math.min(resolution - 1, z0 + 1);
-  const tx = fx - x0;
-  const tz = fz - z0;
-
-  const h00 = heights[z0 * resolution + x0] ?? 0;
-  const h10 = heights[z0 * resolution + x1] ?? 0;
-  const h01 = heights[z1 * resolution + x0] ?? 0;
-  const h11 = heights[z1 * resolution + x1] ?? 0;
-
-  return (h00 + (h10 - h00) * tx) * (1 - tz) + (h01 + (h11 - h01) * tx) * tz;
-}
-
-function buildRiverRibbonGeometry(
-  points: ReadonlyArray<{ nx: number; nz: number; yNorm: number; widthMeters: number }>,
-  sizeMeters: number,
-  maxElev: number,
-  yOffsetMeters: number,
-  taperStart = false,
-): THREE.BufferGeometry | null {
-  if (points.length < 2) return null;
-  const positions: number[] = [];
-  const uvs: number[] = [];
-  const depths: number[] = [];
-  const flowRates: number[] = [];
-  const indices: number[] = [];
-  let accumDist = 0;
-
-  // 5-vertex cross section for natural bank feathering and mid-channel depth profile
-  const crossFrac = [-1.0, -0.52, 0.0, 0.52, 1.0] as const;
-  const crossU = [0.0, 0.24, 0.5, 0.76, 1.0] as const;
-  const crossDepth = [0.015, 0.28, 0.55, 0.28, 0.015] as const;
-  const cols = crossFrac.length;
-
-  for (let i = 0; i < points.length; i++) {
-    const p = points[i]!;
-    const prev = points[Math.max(0, i - 1)]!;
-    const next = points[Math.min(points.length - 1, i + 1)]!;
-
-    const x = (p.nx - 0.5) * sizeMeters;
-    const z = (p.nz - 0.5) * sizeMeters;
-    const baseY = p.yNorm * maxElev + yOffsetMeters;
-
-    const tx = (next.nx - prev.nx) * sizeMeters;
-    const tz = (next.nz - prev.nz) * sizeMeters;
-    const len = Math.hypot(tx, tz) || 1;
-    const startTaper = taperStart ? Math.min(1, (i + 0.2) / 4.0) : 1;
-    const halfW = p.widthMeters * 0.54 * startTaper;
-    const perpX = (-tz / len) * halfW;
-    const perpZ = (tx / len) * halfW;
-
-    let segFlowRate = 0.15;
-    if (i > 0) {
-      const segHoriz = Math.hypot((p.nx - prev.nx) * sizeMeters, (p.nz - prev.nz) * sizeMeters);
-      accumDist += segHoriz;
-      const drop = Math.max(0, (prev.yNorm - p.yNorm) * maxElev);
-      segFlowRate = Math.min(1.0, (drop / Math.max(segHoriz, 1.0)) * 3.2);
-    }
-
-    const vCoord = accumDist * 0.14;
-    for (let c = 0; c < cols; c++) {
-      const f = crossFrac[c]!;
-      positions.push(x + perpX * f, baseY, z + perpZ * f);
-      uvs.push(crossU[c]!, vCoord);
-      depths.push(crossDepth[c]!);
-      flowRates.push(segFlowRate);
-    }
-
-    if (i < points.length - 1) {
-      const base = i * cols;
-      for (let c = 0; c < cols - 1; c++) {
-        const a = base + c;
-        const b = a + 1;
-        const d = a + cols;
-        const e = d + 1;
-        indices.push(a, b, d, b, e, d);
-      }
-    }
-  }
-
-  const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-  geometry.setAttribute('aDepth', new THREE.Float32BufferAttribute(depths, 1));
-  geometry.setAttribute('aFlowRate', new THREE.Float32BufferAttribute(flowRates, 1));
-  geometry.setIndex(indices);
-  geometry.computeVertexNormals();
-  return geometry;
-}
-
-function buildOceanGeometry(
-  world: GeneratedWorld,
-  isIsland: boolean,
-): THREE.BufferGeometry {
-  const { resolution, sizeMeters, seaLevelNormalized } = world.terrain;
-  const segs = isIsland ? 112 : Math.min(resolution - 1, 128);
-  const side = segs + 1;
-  const vertCount = side * side;
-  const positions = new Float32Array(vertCount * 3);
-  const uvs = new Float32Array(vertCount * 2);
-  const depths = new Float32Array(vertCount);
-  const flowRates = new Float32Array(vertCount);
-  const indices: number[] = [];
-
-  const innerHalf = sizeMeters * 0.62;
-  const outerHalf = Math.max(sizeMeters * 4.8, 6200);
-
-  const mapAxis = (u: number): number => {
-    if (!isIsland) return u * sizeMeters * 0.5;
-    const a = Math.abs(u);
-    const s = Math.sign(u);
-    if (a <= 0.65) {
-      return s * (a / 0.65) * innerHalf;
-    }
-    const t = (a - 0.65) / 0.35;
-    return s * (innerHalf + (outerHalf - innerHalf) * t * t * (0.4 + 0.6 * t));
-  };
-
-  for (let iz = 0; iz < side; iz++) {
-    const vz = (iz / segs) * 2 - 1;
-    const wz = mapAxis(vz);
-    for (let ix = 0; ix < side; ix++) {
-      const ux = (ix / segs) * 2 - 1;
-      const wx = mapAxis(ux);
-      const idx = iz * side + ix;
-
-      positions[idx * 3] = wx;
-      positions[idx * 3 + 1] = 0;
-      positions[idx * 3 + 2] = wz;
-      uvs[idx * 2] = ix / segs;
-      uvs[idx * 2 + 1] = iz / segs;
-
-      const nx = wx / sizeMeters + 0.5;
-      const nz = wz / sizeMeters + 0.5;
-      if (nx < 0 || nx > 1 || nz < 0 || nz > 1) {
-        depths[idx] = 1.0;
-      } else {
-        const h = sampleTerrainHeightNormalized(world, nx, nz);
-        depths[idx] = Math.max(0, (seaLevelNormalized - h) * 4.5);
-      }
-    }
-  }
-
-  for (let iz = 0; iz < segs; iz++) {
-    for (let ix = 0; ix < segs; ix++) {
-      const a = iz * side + ix;
-      const b = a + 1;
-      const c = a + side;
-      const d = c + 1;
-      indices.push(a, c, b, b, c, d);
-    }
-  }
-
-  const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  geometry.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
-  geometry.setAttribute('aDepth', new THREE.BufferAttribute(depths, 1));
-  geometry.setAttribute('aFlowRate', new THREE.BufferAttribute(flowRates, 1));
-  geometry.setIndex(indices);
-  geometry.computeVertexNormals();
-  return geometry;
 }
 
 function buildRibbonGeometry(
@@ -329,7 +181,7 @@ function buildTerrainSkirtGeometry(world: GeneratedWorld): THREE.BufferGeometry 
 }
 
 const TERRAIN_CHUNK_DIVISIONS = 8;
-const SCATTER_CHUNK_DIVISIONS = 4;
+const SCATTER_CHUNK_DIVISIONS = 6;
 
 interface TerrainChunkEntry {
   mesh: THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial>;
@@ -340,7 +192,8 @@ interface TerrainChunkEntry {
 interface ScatterChunkEntry {
   mesh: THREE.InstancedMesh;
   center: THREE.Vector3;
-  kind: number;
+  asset: ScatterAsset;
+  model: ScatterModel;
 }
 
 interface GrassChunkEntry {
@@ -473,18 +326,16 @@ export class ViewportController {
   private readonly scatterGroup: THREE.Group;
   private readonly grassGroup: THREE.Group;
 
-  private readonly scatterGeometries: [
-    THREE.BufferGeometry,
-    THREE.BufferGeometry,
-    THREE.BufferGeometry,
-    THREE.BufferGeometry,
-  ];
-  private readonly desertRockGeometry: THREE.BufferGeometry;
+  private readonly sceneUniforms = createSceneUniforms();
+  private readonly sunShadows: SunShadows;
+  private readonly lighting: LightingPipeline;
+  private readonly terrainDetail: TerrainDetailManager;
+  private scatterAssets: ScatterAsset[] = [];
+  private scatterAssetsKey = '';
+  private readonly foliage: FoliageMaterials;
   private readonly grassTuftGeometry: THREE.BufferGeometry;
   private readonly grassTuftMatBundle: ReturnType<typeof createGrassTuftMaterial>;
   private readonly buildingGeometries: Record<BuildingKind, THREE.BufferGeometry>;
-  private readonly foliageMaterial: THREE.MeshStandardMaterial;
-  private readonly rockMaterial: THREE.MeshStandardMaterial;
   private readonly buildingMaterial: THREE.MeshStandardMaterial;
 
   private readonly raycaster = new THREE.Raycaster();
@@ -508,6 +359,7 @@ export class ViewportController {
   private readonly waterfallMistBundle: ReturnType<typeof createWaterfallMistMaterial>;
   private readonly waterReflection: WaterReflectionManager;
   private terrainWaterMap: TerrainWaterMapBundle | null = null;
+  private flowTexture: THREE.DataTexture | null = null;
 
   private currentSpec: WorldSpec | null = null;
   private currentWorld: GeneratedWorld | null = null;
@@ -535,13 +387,14 @@ export class ViewportController {
     this.camera = new THREE.PerspectiveCamera(44, width / height, 2, 18000);
     this.camera.position.set(160, 180, 520);
 
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    // The lighting pipeline draws into its own multisampled target
+    this.renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.setSize(width, height);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.06;
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     container.appendChild(this.renderer.domElement);
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
@@ -554,23 +407,22 @@ export class ViewportController {
     this.sky = createSkyDome();
     this.scene.add(this.sky.mesh);
 
-    this.hemiLight = new THREE.HemisphereLight('#bfe5ff', '#566f8a', 0.78);
+    this.hemiLight = new THREE.HemisphereLight('#bfe5ff', '#8a8f86', 1.35);
     this.scene.add(this.hemiLight);
 
-    this.sunLight = new THREE.DirectionalLight('#fff6de', 2.65);
-    this.sunLight.castShadow = true;
-    this.sunLight.shadow.mapSize.set(2048, 2048);
-    this.sunLight.shadow.bias = -0.00035;
-    this.sunLight.shadow.normalBias = 1.6;
-    this.scene.add(this.sunLight);
+    this.sunLight = new THREE.DirectionalLight('#fff6de', 3.0);
+    this.sunShadows = new SunShadows(this.scene, this.sunLight, this.sceneUniforms);
+    this.lighting = new LightingPipeline(this.renderer, this.sunShadows, this.sceneUniforms);
+    this.lighting.resize();
 
     // Soft cool sky bounce fill from opposite azimuth so cliff shadows read crisp & colorful
-    this.fillLight = new THREE.DirectionalLight('#9ed2ff', 0.34);
+    this.fillLight = new THREE.DirectionalLight('#cfe4f5', 0.5);
     this.fillLight.position.set(-400, 220, -400);
     this.scene.add(this.fillLight);
 
     this.terrainMatBundle = createTerrainMaterial(
       this.wireframe,
+      this.sceneUniforms,
       this.renderer.capabilities.getMaxAnisotropy(),
     );
     this.oceanMatBundle = createWaterMaterial({ type: 'ocean', waterTintHex: '#15a6e0', qualityTier: 1 });
@@ -580,41 +432,31 @@ export class ViewportController {
     this.waterfallSplashBundle = createWaterfallSplashMaterial();
     this.waterfallMistBundle = createWaterfallMistMaterial();
     this.waterfallMistBundle.uniforms.uPixelRatio.value = this.renderer.getPixelRatio();
-    this.waterReflection = new WaterReflectionManager(this.qualityProfile, width, height);
+    this.waterReflection = new WaterReflectionManager(this.qualityProfile, width, height, this.sceneUniforms);
     this.skirtMaterial = new THREE.MeshStandardMaterial({
       color: '#464d56',
       roughness: 0.95,
       metalness: 0.0,
     });
 
-    this.scatterGeometries = [
-      createPineGeometry(),
-      createOakGeometry(),
-      createBushGeometry(),
-      createRockGeometry('#86898d'),
-    ];
-    this.desertRockGeometry = createRockGeometry('#b36c45');
+    this.foliage = createFoliageMaterials(this.sceneUniforms);
     this.grassTuftGeometry = createGrassTuftGeometry();
-    this.grassTuftMatBundle = createGrassTuftMaterial();
+    this.grassTuftMatBundle = createGrassTuftMaterial(this.sceneUniforms);
     this.buildingGeometries = createBuildingGeometryMap();
 
-    this.foliageMaterial = new THREE.MeshStandardMaterial({
-      vertexColors: true,
-      roughness: 0.78,
-      metalness: 0.0,
-    });
-    this.rockMaterial = new THREE.MeshStandardMaterial({
-      vertexColors: true,
-      roughness: 0.94,
-      metalness: 0.02,
-    });
     this.buildingMaterial = new THREE.MeshStandardMaterial({
       vertexColors: true,
       roughness: 0.85,
       metalness: 0.04,
     });
+    this.buildingMaterial.onBeforeCompile = (shader) => injectSceneLighting(shader, this.sceneUniforms);
+    this.skirtMaterial.onBeforeCompile = (shader) => injectSceneLighting(shader, this.sceneUniforms);
 
     this.terrainGroup = new THREE.Group();
+    this.terrainDetail = new TerrainDetailManager(
+      this.terrainMatBundle.material,
+      this.terrainMatBundle.uniforms,
+    );
     this.riverGroup = new THREE.Group();
     this.waterfallGroup = new THREE.Group();
     this.roadGroup = new THREE.Group();
@@ -624,6 +466,7 @@ export class ViewportController {
     this.overlayGroup = new THREE.Group();
     this.scene.add(
       this.terrainGroup,
+      this.terrainDetail.group,
       this.riverGroup,
       this.waterfallGroup,
       this.roadGroup,
@@ -667,6 +510,8 @@ export class ViewportController {
 
     this.terrainWaterMap?.dispose();
     this.terrainWaterMap = spec.geography.waterEnabled ? buildTerrainWaterMap(world) : null;
+    this.flowTexture?.dispose();
+    this.flowTexture = spec.geography.waterEnabled ? createFlowTexture(buildFlowField(world)) : null;
     this.waterReflection.setPlanes(detectReflectionPlanes(spec, world));
 
     this.updateEnvironment(spec);
@@ -707,6 +552,7 @@ export class ViewportController {
   public setViewMode(mode: ViewportMode): void {
     this.terrainMatBundle.setViewMode(mode);
     this.grassGroup.visible = mode === 'shaded';
+    this.lighting.setEnabled(mode === 'shaded');
   }
 
   public setQualityProfile(profile: QualityProfile): void {
@@ -714,6 +560,7 @@ export class ViewportController {
     this.qualityProfile = profile;
     const tier = profile === 'performance' ? 0 : profile === 'balanced' ? 1 : 2;
     this.terrainMatBundle.setQualityTier(tier);
+    this.terrainDetail.setQualityProfile(profile);
     this.oceanMatBundle.uniforms.uQualityTier.value = tier;
     this.lakeMatBundle.uniforms.uQualityTier.value = tier;
     this.riverMatBundle.uniforms.uQualityTier.value = tier;
@@ -723,12 +570,8 @@ export class ViewportController {
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxDpr));
     this.waterfallMistBundle.uniforms.uPixelRatio.value = this.renderer.getPixelRatio();
 
-    const shadowSize = profile === 'performance' ? 1024 : 2048;
-    if (this.sunLight.shadow.mapSize.x !== shadowSize) {
-      this.sunLight.shadow.mapSize.set(shadowSize, shadowSize);
-      this.sunLight.shadow.map?.dispose();
-      this.sunLight.shadow.map = null;
-    }
+    this.sunShadows.setQualityProfile(profile);
+    this.lighting.setQualityProfile(profile);
 
     if (this.currentSpec && this.currentWorld) {
       this.rebuildWaterfalls(this.currentSpec, this.currentWorld);
@@ -742,53 +585,40 @@ export class ViewportController {
   public applyCameraPreset(preset: CameraPreset): void {
     const spec = this.currentSpec;
     const world = this.currentWorld;
-    const size = spec?.dimensions.sizeMeters ?? 1280;
-    const elev = spec?.dimensions.maxElevationMeters ?? 380;
-    const category = spec?.geography.category ?? 'alpine';
+    if (!spec || !world) return;
+    const size = spec.dimensions.sizeMeters;
+    const elev = spec.dimensions.maxElevationMeters;
 
-    if (preset === 'overview') {
-      this.controls.target.set(0, elev * 0.22, 0);
-      this.camera.position.set(size * 0.44, Math.max(size * 0.66, elev * 2.1), size * 0.58);
+    if (preset === 'vista') {
+      const pose = findVista(world, spec.environment.sunAzimuthDeg);
+      this.controls.target.set(...pose.target);
+      this.camera.position.set(...pose.position);
       this.controls.update();
       return;
     }
 
-    if (preset === 'aerial') {
-      this.controls.target.set(0, elev * 0.26, -size * 0.06);
-      this.camera.position.set(size * 0.44, Math.max(size * 0.34, elev * 1.18), size * 0.50);
-      this.controls.update();
-      return;
-    }
-
-    // Scenic Vista keeps foreground framing anchored to the central core while revealing outer ranges on the horizon
-    const vistaSpan = Math.min(size, 1520);
-    if (category === 'alpine') {
-      const coreZ = 0.5 + (0.14 * 1280) / size;
-      const camZ = Math.min(0.95, 0.5 + (0.38 * 1280) / size);
-      const basinY = world ? sampleTerrainHeightNormalized(world, 0.49, coreZ) * elev : elev * 0.2;
-      const camGround = world ? sampleTerrainHeightNormalized(world, 0.45, camZ) * elev : elev * 0.25;
-      this.controls.target.set(vistaSpan * 0.02, Math.max(basinY + 45, elev * 0.32), -vistaSpan * 0.08);
-      this.camera.position.set(-vistaSpan * 0.12, Math.max(camGround + 82, elev * 0.44), vistaSpan * 0.42);
-    } else if (category === 'temperate') {
-      const targetH = world ? sampleTerrainHeightNormalized(world, 0.50, 0.35) * elev : elev * 0.35;
-      const camGround = world ? sampleTerrainHeightNormalized(world, 0.50, 0.82) * elev : elev * 0.2;
-      this.controls.target.set(0, targetH * 0.68, -vistaSpan * 0.18);
-      this.camera.position.set(vistaSpan * 0.06, Math.max(camGround + 95, elev * 0.44), vistaSpan * 0.38);
-    } else if (category === 'desert') {
-      const floorH = world ? sampleTerrainHeightNormalized(world, 0.52, 0.46) * elev : elev * 0.22;
-      const camFloor = world ? sampleTerrainHeightNormalized(world, 0.44, 0.82) * elev : elev * 0.24;
-      this.controls.target.set(vistaSpan * 0.02, floorH + elev * 0.20, -vistaSpan * 0.12);
-      this.camera.position.set(-vistaSpan * 0.09, Math.max(camFloor + 155, elev * 0.74), vistaSpan * 0.40);
-    } else if (category === 'tropical') {
-      const targetH = world ? sampleTerrainHeightNormalized(world, 0.52, 0.36) * elev : elev * 0.42;
-      const camGround = world ? sampleTerrainHeightNormalized(world, 0.46, 0.82) * elev : elev * 0.2;
-      this.controls.target.set(vistaSpan * 0.02, targetH * 0.72, -vistaSpan * 0.12);
-      this.camera.position.set(-vistaSpan * 0.05, Math.max(camGround + 88, elev * 0.38), vistaSpan * 0.38);
-    } else {
-      this.controls.target.set(0, elev * 0.24, -size * 0.04);
-      this.camera.position.set(size * 0.38, Math.max(size * 0.30, elev * 1.15), size * 0.46);
-    }
+    // Look from beside the sun so slopes facing the camera are lit but still show form
+    const angle = THREE.MathUtils.degToRad(spec.environment.sunAzimuthDeg - 48);
+    const distance = size * (preset === 'overview' ? 0.72 : 0.64);
+    const height =
+      preset === 'overview' ? Math.max(size * 0.66, elev * 2.1) : Math.max(size * 0.32, elev * 1.15);
+    this.controls.target.set(0, elev * 0.24, 0);
+    this.camera.position.set(Math.sin(angle) * distance, height, Math.cos(angle) * distance);
     this.controls.update();
+  }
+
+  private keepCameraAboveGround(): void {
+    const terrain = this.currentWorld?.terrain;
+    if (!terrain) return;
+    const { resolution, sizeMeters, maxElevationMeters, heights } = terrain;
+    const ix = Math.round((this.camera.position.x / sizeMeters + 0.5) * (resolution - 1));
+    const iz = Math.round((this.camera.position.z / sizeMeters + 0.5) * (resolution - 1));
+    if (ix < 0 || iz < 0 || ix >= resolution || iz >= resolution) return;
+    // Clears the tallest displaced rock, which the height grid does not include
+    const floor = heights[iz * resolution + ix]! * maxElevationMeters + 8;
+    if (this.camera.position.y >= floor) return;
+    this.camera.position.y = floor;
+    this.camera.lookAt(this.controls.target);
   }
 
   public resetCamera(): void {
@@ -838,16 +668,21 @@ export class ViewportController {
     this.fog.color.copy(horizonCol);
     this.fog.density = Math.min(spec.environment.fogDensity, 0.00045);
 
-    const half = Math.min(spec.dimensions.sizeMeters * 0.58, 1700);
-    this.sunLight.shadow.camera.left = -half;
-    this.sunLight.shadow.camera.right = half;
-    this.sunLight.shadow.camera.top = half;
-    this.sunLight.shadow.camera.bottom = -half;
-    this.sunLight.shadow.camera.near = 20;
-    this.sunLight.shadow.camera.far = dist * 2.6;
-    this.sunLight.shadow.camera.updateProjectionMatrix();
+    this.sunShadows.setSun(sunDir, spec.dimensions.sizeMeters);
 
-    this.terrainMatBundle.syncSpec(spec, sunDir, horizonCol);
+    this.sceneUniforms.uHazeColor.value.copy(horizonCol);
+    this.sceneUniforms.uHazeSunColor.value.copy(sunCol);
+    this.sceneUniforms.uHazeSunDir.value.copy(sunDir);
+    this.sceneUniforms.uHazeStrength.value = Math.max(0.15, Math.min(1, spec.environment.fogDensity * 1400));
+    this.sceneUniforms.uHazeWorldSize.value = spec.dimensions.sizeMeters;
+    const { maxElevationMeters, seaLevelNormalized } = spec.dimensions;
+    this.lighting.setAtmosphere(
+      this.sceneUniforms.uHazeStrength.value,
+      spec.dimensions.sizeMeters,
+      seaLevelNormalized * maxElevationMeters,
+      maxElevationMeters * 0.3,
+    );
+    this.terrainMatBundle.syncSpec(spec, sunDir);
     this.skirtMaterial.color.set(spec.geography.category === 'desert' ? '#6b422b' : '#4a535e');
   }
 
@@ -1002,6 +837,8 @@ export class ViewportController {
 
     this.updateChunkLods(true);
 
+    this.terrainDetail.setWorld(world, this.terrainChunks, chunkQuads);
+
     // Add perimeter edge skirt for non-island landscapes so edges never read as thin paper slabs
     if (spec.geography.category !== 'island' && spec.geography.archetype !== 'island') {
       const skirtGeo = buildTerrainSkirtGeometry(world);
@@ -1011,6 +848,7 @@ export class ViewportController {
   }
 
   private updateChunkLods(force = false): void {
+    if (force) this.sunShadows.markDirty();
     if (!this.chunkLodIndices || this.terrainChunks.length === 0) return;
     if (!force && this.camera.position.distanceToSquared(this.lastLodCamPos) < 64) return;
     this.lastLodCamPos.copy(this.camera.position);
@@ -1020,7 +858,7 @@ export class ViewportController {
       this.qualityProfile === 'performance' ? 0.62 : this.qualityProfile === 'balanced' ? 1.0 : 1.55;
     const lod1Dist = Math.max(760, size * 0.55) * profileMult;
     const lod2Dist = Math.max(1500, size * 1.15) * profileMult;
-    const bushCullDist = Math.max(1200, size * 0.85) * profileMult;
+    const undergrowthCullDist = Math.max(620, size * 0.4) * profileMult;
 
     for (let i = 0; i < this.terrainChunks.length; i++) {
       const chunk = this.terrainChunks[i]!;
@@ -1032,13 +870,15 @@ export class ViewportController {
       }
     }
 
-    for (let i = 0; i < this.scatterChunks.length; i++) {
-      const sc = this.scatterChunks[i]!;
-      if (sc.kind === SCATTER_KIND.BUSH && this.qualityProfile !== 'quality') {
-        sc.mesh.visible = this.camera.position.distanceTo(sc.center) < bushCullDist;
-      } else {
-        sc.mesh.visible = true;
+    const scatterFarDist = Math.max(420, size * 0.3) * profileMult;
+    for (const { mesh, center, asset, model } of this.scatterChunks) {
+      const dist = this.camera.position.distanceTo(center);
+      const geometry = dist < scatterFarDist ? model.near : model.far;
+      if (mesh.geometry !== geometry) {
+        mesh.geometry = geometry;
+        this.sunShadows.markDirty();
       }
+      mesh.visible = !asset.undergrowth || dist < undergrowthCullDist;
     }
 
     const grassFadeEnd = this.qualityProfile === 'performance' ? 200 : this.qualityProfile === 'balanced' ? 360 : 520;
@@ -1068,6 +908,8 @@ export class ViewportController {
       b.uniforms.uMaxElev.value = spec.dimensions.maxElevationMeters;
       b.uniforms.uAerialStrength.value = aerialStrength;
       b.uniforms.uReflectMap.value = this.waterReflection.renderTarget.texture;
+      b.uniforms.uFlowTex.value = this.flowTexture;
+      b.uniforms.uHasFlow.value = this.flowTexture ? 1 : 0;
       if (this.terrainWaterMap) {
         b.uniforms.uTerrainDataTex.value = this.terrainWaterMap.texture;
         b.uniforms.uHasTerrainTex.value = 1;
@@ -1120,113 +962,8 @@ export class ViewportController {
       this.lakeMesh.geometry.dispose();
       this.lakeMesh = null;
     }
-
-    if (!spec.geography.waterEnabled) return;
-
-    const {
-      resolution,
-      sizeMeters,
-      maxElevationMeters,
-      seaLevelNormalized,
-      heights,
-      waterLevel,
-      waterDepth,
-    } = world.terrain;
-    const count = resolution * resolution;
-    const halfSize = sizeMeters * 0.5;
-    const step = sizeMeters / (resolution - 1);
-
-    // Expand lake basin surface 1 ring beneath dry shoreline banks so hardware depth &
-    // per-pixel heightmap depth cut crisp, organic sub-meter shorelines without stair-stepping.
-    const wetMask = new Uint8Array(count);
-    const surfaceGrid = new Float32Array(count).fill(-1);
-    for (let i = 0; i < count; i++) {
-      if ((heights[i] ?? 0) >= seaLevelNormalized && (waterDepth[i] ?? 0) > 0.0008) {
-        wetMask[i] = 1;
-        surfaceGrid[i] = waterLevel[i] ?? heights[i] ?? 0;
-      }
-    }
-
-    const expandedMask = new Uint8Array(wetMask);
-    for (let iz = 0; iz < resolution; iz++) {
-      for (let ix = 0; ix < resolution; ix++) {
-        const idx = iz * resolution + ix;
-        if (wetMask[idx] !== 1) continue;
-        const level = surfaceGrid[idx]!;
-        for (let dz = -1; dz <= 1; dz++) {
-          const nz = iz + dz;
-          if (nz < 0 || nz >= resolution) continue;
-          for (let dx = -1; dx <= 1; dx++) {
-            const nx = ix + dx;
-            if (nx < 0 || nx >= resolution) continue;
-            const nIdx = nz * resolution + nx;
-            if (wetMask[nIdx] === 0) {
-              expandedMask[nIdx] = 1;
-              if (surfaceGrid[nIdx]! < level) surfaceGrid[nIdx] = level;
-            }
-          }
-        }
-      }
-    }
-
-    const positions: number[] = [];
-    const uvs: number[] = [];
-    const depths: number[] = [];
-    const flowRates: number[] = [];
-
-    for (let iz = 0; iz < resolution - 1; iz++) {
-      for (let ix = 0; ix < resolution - 1; ix++) {
-        const a = iz * resolution + ix;
-        const b = a + 1;
-        const c = a + resolution;
-        const d = c + 1;
-
-        if (
-          expandedMask[a] === 0 &&
-          expandedMask[b] === 0 &&
-          expandedMask[c] === 0 &&
-          expandedMask[d] === 0
-        ) {
-          continue;
-        }
-
-        // Prefer actual wet-cell level when present so perimeter skirts match their basin smoothly
-        let surfaceNorm = -1;
-        if (wetMask[a] === 1) surfaceNorm = Math.max(surfaceNorm, surfaceGrid[a]!);
-        if (wetMask[b] === 1) surfaceNorm = Math.max(surfaceNorm, surfaceGrid[b]!);
-        if (wetMask[c] === 1) surfaceNorm = Math.max(surfaceNorm, surfaceGrid[c]!);
-        if (wetMask[d] === 1) surfaceNorm = Math.max(surfaceNorm, surfaceGrid[d]!);
-        if (surfaceNorm < 0) {
-          surfaceNorm = Math.max(surfaceGrid[a]!, surfaceGrid[b]!, surfaceGrid[c]!, surfaceGrid[d]!);
-        }
-        if (surfaceNorm < 0) continue;
-
-        const y = surfaceNorm * maxElevationMeters;
-        const x0 = -halfSize + ix * step;
-        const x1 = x0 + step;
-        const z0 = -halfSize + iz * step;
-        const z1 = z0 + step;
-
-        const da = Math.max(0, (surfaceNorm - (heights[a] ?? 0)) * 5.0);
-        const db = Math.max(0, (surfaceNorm - (heights[b] ?? 0)) * 5.0);
-        const dc = Math.max(0, (surfaceNorm - (heights[c] ?? 0)) * 5.0);
-        const dd = Math.max(0, (surfaceNorm - (heights[d] ?? 0)) * 5.0);
-
-        positions.push(x0, y, z0, x0, y, z1, x1, y, z0, x1, y, z0, x0, y, z1, x1, y, z1);
-        uvs.push(0, 0, 0, 1, 1, 0, 1, 0, 0, 1, 1, 1);
-        depths.push(da, dc, db, db, dc, dd);
-        flowRates.push(0, 0, 0, 0, 0, 0);
-      }
-    }
-
-    if (positions.length === 0) return;
-
-    const geometry = new THREE.BufferGeometry();
-    geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-    geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-    geometry.setAttribute('aDepth', new THREE.Float32BufferAttribute(depths, 1));
-    geometry.setAttribute('aFlowRate', new THREE.Float32BufferAttribute(flowRates, 1));
-    geometry.computeVertexNormals();
+    const geometry = spec.geography.waterEnabled ? buildLakeGeometry(world) : null;
+    if (!geometry) return;
 
     this.lakeMesh = new THREE.Mesh(geometry, this.lakeMatBundle.material);
     this.lakeMesh.renderOrder = 1;
@@ -1256,46 +993,18 @@ export class ViewportController {
     this.clearGroup(this.riverGroup, false);
     if (!spec.geography.waterEnabled) return;
 
-    const size = spec.dimensions.sizeMeters;
-    const maxElev = spec.dimensions.maxElevationMeters;
-
     for (const river of world.rivers) {
-      // Filter out steep plunge segments (handled by waterfalls) and submerged lake/ocean interiors
-      const riverFalls = world.waterfalls.filter((w) => w.riverId === river.id);
-      const { resolution, waterDepth } = world.terrain;
-      const isHiddenSegment = (pt: { nx: number; nz: number; yNorm: number }) => {
-        if (
-          riverFalls.some(
-            (wf) => pt.yNorm < wf.topYNorm - 0.004 && pt.yNorm > wf.bottomYNorm + 0.004,
-          )
-        ) {
-          return true;
-        }
-        const ix = Math.max(0, Math.min(resolution - 1, Math.round(pt.nx * (resolution - 1))));
-        const iz = Math.max(0, Math.min(resolution - 1, Math.round(pt.nz * (resolution - 1))));
-        return (waterDepth[iz * resolution + ix] ?? 0) > 0.003;
-      };
-
-      const segments: Array<typeof river.points> = [];
-      let current: typeof river.points = [];
-      for (const pt of river.points) {
-        if (isHiddenSegment(pt)) {
-          if (current.length >= 2) segments.push(current);
-          current = [];
-        } else {
-          current.push(pt);
-        }
-      }
-      if (current.length >= 2) segments.push(current);
-
-      segments.forEach((seg, segIdx) => {
-        const geometry = buildRiverRibbonGeometry(seg, size, maxElev, 0.78, segIdx === 0);
-        if (!geometry) return;
-
-        const mesh = new THREE.Mesh(geometry, this.riverMatBundle.material);
+      const { reaches, pools } = findRiverSurfaces(river, world);
+      for (const reach of reaches) {
+        const mesh = new THREE.Mesh(buildRiverGeometry(reach), this.riverMatBundle.material);
         mesh.renderOrder = 2;
         this.riverGroup.add(mesh);
-      });
+      }
+      for (const pool of pools) {
+        const mesh = new THREE.Mesh(buildPoolGeometry(pool, world), this.lakeMatBundle.material);
+        mesh.renderOrder = 1;
+        this.riverGroup.add(mesh);
+      }
     }
   }
 
@@ -1303,152 +1012,19 @@ export class ViewportController {
     this.clearGroup(this.waterfallGroup, false);
     if (!spec.geography.waterEnabled || world.waterfalls.length === 0) return;
 
-    const size = spec.dimensions.sizeMeters;
-    const maxElev = spec.dimensions.maxElevationMeters;
-    const { resolution, waterLevel } = world.terrain;
-
     const particlesPerFall =
       this.qualityProfile === 'performance' ? 32 : this.qualityProfile === 'balanced' ? 72 : 124;
-    const mistPositions: number[] = [];
-    const mistVelocities: number[] = [];
-    const mistParams: number[] = [];
-
-    let rng = 133791;
-    const nextRand = () => {
-      rng = (Math.imul(rng ^ (rng >>> 15), 2246822519) + 3266489917) | 0;
-      return (rng >>> 0) / 4294967296;
+    const { curtains, splashes, mist } = buildWaterfallGeometries(world, particlesPerFall);
+    const add = (object: THREE.Object3D, renderOrder: number) => {
+      object.renderOrder = renderOrder;
+      this.waterfallGroup.add(object);
     };
-
-    for (const wf of world.waterfalls) {
-      const tIx = Math.max(0, Math.min(resolution - 1, Math.round(wf.topNx * (resolution - 1))));
-      const tIz = Math.max(0, Math.min(resolution - 1, Math.round(wf.topNz * (resolution - 1))));
-      const topWaterDepth = world.terrain.waterDepth[tIz * resolution + tIx] ?? 0;
-      const topWaterY = (waterLevel[tIz * resolution + tIx] ?? wf.topYNorm) * maxElev;
-
-      // Skip submerged underwater drops inside deep lake basins so waterfalls never float mid-lake
-      if (topWaterDepth > 0.004 || wf.topYNorm * maxElev <= topWaterY - 0.5) continue;
-
-      const topX = (wf.topNx - 0.5) * size;
-      const topZ = (wf.topNz - 0.5) * size;
-      const topY = wf.topYNorm * maxElev + 1.3;
-      const botX = (wf.bottomNx - 0.5) * size;
-      const botZ = (wf.bottomNz - 0.5) * size;
-
-      const bIx = Math.max(0, Math.min(resolution - 1, Math.round(wf.bottomNx * (resolution - 1))));
-      const bIz = Math.max(0, Math.min(resolution - 1, Math.round(wf.bottomNz * (resolution - 1))));
-      const baseWaterY = (waterLevel[bIz * resolution + bIx] ?? wf.bottomYNorm) * maxElev;
-      const botY = Math.max(wf.bottomYNorm * maxElev + 0.3, baseWaterY + 0.12);
-      if (topY - botY < 4.5) continue;
-
-      const dx = botX - topX;
-      const dz = botZ - topZ;
-      const horizLen = Math.hypot(dx, dz) || 1;
-      const fwdX = dx / horizLen;
-      const fwdZ = dz / horizLen;
-      const sideX = -fwdZ;
-      const sideZ = fwdX;
-
-      // 3D curved & laterally arched waterfall curtain (12 vertical × 6 horizontal segments)
-      const vSegs = 12;
-      const hSegs = 6;
-      const cols = hSegs + 1;
-      const positions: number[] = [];
-      const uvs: number[] = [];
-      const indices: number[] = [];
-
-      for (let s = 0; s <= vSegs; s++) {
-        const t = s / vSegs; // 0 = crest, 1 = plunge
-        const arch = Math.sin(t * Math.PI) * Math.min(4.8, 1.8 + wf.dropMeters * 0.06);
-        const cx = topX + dx * t + fwdX * arch;
-        const cz = topZ + dz * t + fwdZ * arch;
-        const cy = topY - (topY - botY) * (t * t * 0.68 + t * 0.32);
-        const halfW = wf.widthMeters * 0.5 * (0.86 + 0.34 * t);
-        const bowDepth = Math.min(2.2, wf.widthMeters * 0.16) * Math.sin(t * Math.PI * 0.85 + 0.15);
-
-        for (let c = 0; c <= hSegs; c++) {
-          const u = c / hSegs;
-          const across = (u - 0.5) * 2.0;
-          const lateralBow = Math.cos(across * Math.PI * 0.5) * bowDepth;
-          positions.push(
-            cx + sideX * across * halfW + fwdX * lateralBow,
-            cy,
-            cz + sideZ * across * halfW + fwdZ * lateralBow,
-          );
-          uvs.push(u, 1 - t);
-        }
-
-        if (s < vSegs) {
-          const base = s * cols;
-          for (let c = 0; c < hSegs; c++) {
-            const a = base + c;
-            const b = a + 1;
-            const d = a + cols;
-            const e = d + 1;
-            indices.push(a, b, d, b, e, d);
-          }
-        }
-      }
-
-      const curtainGeo = new THREE.BufferGeometry();
-      curtainGeo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-      curtainGeo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-      curtainGeo.setIndex(indices);
-      curtainGeo.computeVertexNormals();
-
-      const curtainMesh = new THREE.Mesh(curtainGeo, this.waterfallMatBundle.material);
-      curtainMesh.renderOrder = 3;
-      this.waterfallGroup.add(curtainMesh);
-
-      // Animated turbulent impact-pool foam disc seamlessly integrated on receiving water
-      const splashRadius = Math.max(wf.widthMeters * 1.68, 10.5);
-      const splashGeo = new THREE.PlaneGeometry(splashRadius * 2, splashRadius * 2);
-      splashGeo.rotateX(-Math.PI / 2);
-      const splashMesh = new THREE.Mesh(splashGeo, this.waterfallSplashBundle.material);
-      splashMesh.position.set(botX + fwdX * 1.4, botY + 0.22, botZ + fwdZ * 1.4);
-      splashMesh.renderOrder = 4;
-      this.waterfallGroup.add(splashMesh);
-
-      // GPU-driven ballistic splash droplets + buoyant rising mist puffs
-      const dropletCount = Math.floor(particlesPerFall * 0.56);
-      for (let p = 0; p < particlesPerFall; p++) {
-        const isMist = p >= dropletCount;
-        const spreadAngle = nextRand() * Math.PI * 2;
-        const radialOffset = nextRand() * wf.widthMeters * 0.58;
-        const ox = botX + fwdX * 1.2 + Math.cos(spreadAngle) * radialOffset;
-        const oz = botZ + fwdZ * 1.2 + Math.sin(spreadAngle) * radialOffset;
-        const oy = botY + 0.5 + (isMist ? nextRand() * 2.2 : 0);
-
-        mistPositions.push(ox, oy, oz);
-        if (!isMist) {
-          const outSpeed = 2.6 + nextRand() * 5.2;
-          const upSpeed = 5.5 + nextRand() * Math.min(9.5, 4.0 + wf.dropMeters * 0.14);
-          mistVelocities.push(
-            Math.cos(spreadAngle) * outSpeed + fwdX * 2.2,
-            upSpeed,
-            Math.sin(spreadAngle) * outSpeed + fwdZ * 2.2,
-          );
-          mistParams.push(nextRand(), 0.9 + nextRand() * 0.75, 0);
-        } else {
-          const driftSpeed = 1.2 + nextRand() * 3.0;
-          mistVelocities.push(
-            Math.cos(spreadAngle) * driftSpeed + fwdX * 1.6,
-            1.8 + nextRand() * 2.6,
-            Math.sin(spreadAngle) * driftSpeed + fwdZ * 1.6,
-          );
-          mistParams.push(nextRand(), 2.2 + nextRand() * 1.8, 1);
-        }
-      }
-    }
-
-    if (mistPositions.length > 0) {
-      const mistGeo = new THREE.BufferGeometry();
-      mistGeo.setAttribute('position', new THREE.Float32BufferAttribute(mistPositions, 3));
-      mistGeo.setAttribute('aVelocity', new THREE.Float32BufferAttribute(mistVelocities, 3));
-      mistGeo.setAttribute('aParams', new THREE.Float32BufferAttribute(mistParams, 3));
-      const mistPoints = new THREE.Points(mistGeo, this.waterfallMistBundle.material);
-      mistPoints.renderOrder = 5;
-      mistPoints.frustumCulled = false;
-      this.waterfallGroup.add(mistPoints);
+    for (const curtain of curtains) add(new THREE.Mesh(curtain, this.waterfallMatBundle.material), 3);
+    for (const splash of splashes) add(new THREE.Mesh(splash, this.waterfallSplashBundle.material), 4);
+    if (mist) {
+      const points = new THREE.Points(mist, this.waterfallMistBundle.material);
+      points.frustumCulled = false;
+      add(points, 5);
     }
   }
 
@@ -1472,6 +1048,8 @@ export class ViewportController {
         polygonOffsetFactor: -2,
         polygonOffsetUnits: -2,
       });
+
+      material.onBeforeCompile = (shader) => injectSceneLighting(shader, this.sceneUniforms);
 
       const mesh = new THREE.Mesh(geometry, material);
       mesh.receiveShadow = true;
@@ -1533,20 +1111,33 @@ export class ViewportController {
     const { scatter } = world;
     if (scatter.count === 0) return;
 
+    const assetsKey = `${spec.seed}|${spec.geography.category}|${this.qualityProfile}`;
+    if (assetsKey !== this.scatterAssetsKey) {
+      disposeScatterAssets(this.scatterAssets);
+      this.scatterAssets = createScatterAssets(spec.seed, spec.geography.category, this.qualityProfile);
+      this.scatterAssetsKey = assetsKey;
+    }
+
     const stride = this.qualityProfile === 'performance' ? 2 : 1;
     const size = spec.dimensions.sizeMeters;
     const maxElev = spec.dimensions.maxElevationMeters;
     const isDesert = spec.geography.category === 'desert';
+    // One bucket per plant variant, so every variant is a single instanced draw per chunk
+    const slots = this.scatterAssets.flatMap((asset, kind) => asset.variants.map((model) => ({ kind, asset, model })));
+    const firstSlot = this.scatterAssets.map((asset) => slots.findIndex((slot) => slot.asset === asset));
+    const slotCount = slots.length;
     const divs = SCATTER_CHUNK_DIVISIONS;
-    const bucketCount = divs * divs * 4;
+    const bucketCount = divs * divs * slotCount;
     const buckets: number[][] = Array.from({ length: bucketCount }, () => []);
 
     for (let i = 0; i < scatter.count; i += stride) {
       const k = scatter.kinds[i] ?? 0;
-      if (k < 0 || k >= 4) continue;
+      const asset = this.scatterAssets[k];
+      if (!asset) continue;
+      const variant = (Math.imul(i, 2654435761) >>> 8) % asset.variants.length;
       const cx = Math.min(divs - 1, Math.max(0, Math.floor(scatter.nx[i]! * divs)));
       const cz = Math.min(divs - 1, Math.max(0, Math.floor(scatter.nz[i]! * divs)));
-      buckets[(cz * divs + cx) * 4 + k]!.push(i);
+      buckets[(cz * divs + cx) * slotCount + firstSlot[k]! + variant]!.push(i);
     }
 
     const dummy = new THREE.Object3D();
@@ -1554,14 +1145,17 @@ export class ViewportController {
 
     for (let cz = 0; cz < divs; cz++) {
       for (let cx = 0; cx < divs; cx++) {
-        for (let k = 0; k < 4; k++) {
-          const items = buckets[(cz * divs + cx) * 4 + k]!;
+        for (let slot = 0; slot < slotCount; slot++) {
+          const items = buckets[(cz * divs + cx) * slotCount + slot]!;
           if (items.length === 0) continue;
 
-          const geo = k === SCATTER_KIND.ROCK && isDesert ? this.desertRockGeometry : this.scatterGeometries[k]!;
-          const mat = k === SCATTER_KIND.ROCK ? this.rockMaterial : this.foliageMaterial;
-          const mesh = new THREE.InstancedMesh(geo, mat, items.length);
-          mesh.castShadow = k !== SCATTER_KIND.BUSH;
+          const { kind: k, asset, model } = slots[slot]!;
+          const mesh = new THREE.InstancedMesh(
+            model.near,
+            this.foliage.materials[asset.material],
+            items.length,
+          );
+          mesh.castShadow = !asset.undergrowth;
           mesh.receiveShadow = true;
           mesh.frustumCulled = true;
 
@@ -1572,27 +1166,31 @@ export class ViewportController {
           for (let j = 0; j < items.length; j++) {
             const i = items[j]!;
             const s = scatter.scale[i] ?? 1;
-            const sink = k === SCATTER_KIND.ROCK ? 0.95 : 0.45;
             const wx = (scatter.nx[i]! - 0.5) * size;
-            const wy = scatter.yNorm[i]! * maxElev - sink;
+            const wy = scatter.yNorm[i]! * maxElev - asset.sink * s;
             const wz = (scatter.nz[i]! - 0.5) * size;
             sumX += wx;
             sumY += wy;
             sumZ += wz;
 
             dummy.position.set(wx, wy, wz);
-            dummy.rotation.set(0, scatter.rotationY[i] ?? 0, 0);
-            dummy.scale.set(s, s * (0.92 + ((i * 37) % 10) * 0.025), s);
+            const varyA = ((i * 37) % 10) / 10;
+            const varyB = ((i * 53) % 30) / 30;
+            const shade = 0.86 + varyB * 0.28;
+            if (k === SCATTER_KIND.ROCK) {
+              // Independent axis stretch turns one boulder into slabs, blocks and shards
+              dummy.rotation.set((varyA - 0.5) * 0.7, scatter.rotationY[i] ?? 0, (varyB - 0.5) * 0.6);
+              dummy.scale.set(s * (0.75 + varyB * 0.6), s * (0.65 + varyA * 0.8), s);
+              if (isDesert) tint.setRGB(0.92 * shade, 0.47 * shade, 0.26 * shade);
+              else tint.setRGB(0.66 * shade, 0.65 * shade, 0.63 * shade);
+            } else {
+              dummy.rotation.set(0, scatter.rotationY[i] ?? 0, 0);
+              dummy.scale.set(s, s * (0.9 + varyA * 0.28), s);
+              // Drift each plant between cooler and sunnier greens
+              tint.setRGB(shade * (0.9 + varyA * 0.32), shade, shade * (1.06 - varyA * 0.3));
+            }
             dummy.updateMatrix();
             mesh.setMatrixAt(j, dummy.matrix);
-
-            const shade = 0.85 + ((i * 53) % 30) * 0.01;
-            if (k === SCATTER_KIND.OAK) {
-              const warm = ((i * 29) % 10) * 0.025;
-              tint.setRGB(shade * (1 + warm), shade * (1.05 + warm * 0.5), shade * 0.9);
-            } else {
-              tint.setRGB(shade, shade, shade);
-            }
             mesh.setColorAt(j, tint);
           }
 
@@ -1605,7 +1203,8 @@ export class ViewportController {
           this.scatterChunks.push({
             mesh,
             center: new THREE.Vector3(sumX / items.length, sumY / items.length, sumZ / items.length),
-            kind: k,
+            asset,
+            model,
           });
         }
       }
@@ -1654,6 +1253,7 @@ export class ViewportController {
     const forestIdx = BIOME_INDEX_BY_ID.forest;
     const highlandIdx = BIOME_INDEX_BY_ID.highland;
 
+    const riverCells = markRiverCells(world);
     for (let a = 0; a < maxAttempts; a++) {
       const nx = 0.02 + nextRand() * 0.96;
       const nz = 0.02 + nextRand() * 0.96;
@@ -1663,7 +1263,7 @@ export class ViewportController {
 
       const b = biomes[idx] ?? plainsIdx;
       if (b !== plainsIdx && b !== forestIdx && b !== highlandIdx) continue;
-      if (waterEnabled && (waterDepth[idx] ?? 0) > 0.002) continue;
+      if (waterEnabled && ((waterDepth[idx] ?? 0) > 0.002 || riverCells[idx])) continue;
 
       const h = heights[idx] ?? 0;
       const aboveSea = waterEnabled ? (h - seaLevelNormalized) / Math.max(1 - seaLevelNormalized, 0.01) : h;
@@ -1924,9 +1524,16 @@ export class ViewportController {
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(width, height);
+    this.lighting.resize();
     this.waterReflection.resize(width, height);
     this.waterfallMistBundle.uniforms.uPixelRatio.value = this.renderer.getPixelRatio();
   }
+
+  private readonly groundHeightAt = (x: number, z: number): number => {
+    if (!this.currentWorld) return 0;
+    const { sizeMeters, maxElevationMeters } = this.currentWorld.terrain;
+    return sampleTerrainHeightNormalized(this.currentWorld, x / sizeMeters + 0.5, z / sizeMeters + 0.5) * maxElevationMeters;
+  };
 
   private readonly animate = (): void => {
     if (this.disposed) return;
@@ -1935,6 +1542,7 @@ export class ViewportController {
 
     this.sky.setTime(elapsedSec);
     this.grassTuftMatBundle.uTime.value = elapsedSec;
+    this.foliage.uTime.value = elapsedSec;
     this.oceanMatBundle.uniforms.uTime.value = elapsedSec;
     this.lakeMatBundle.uniforms.uTime.value = elapsedSec;
     this.riverMatBundle.uniforms.uTime.value = elapsedSec;
@@ -1943,7 +1551,10 @@ export class ViewportController {
     this.waterfallMistBundle.uniforms.uTime.value = elapsedSec;
 
     this.controls.update();
+    this.keepCameraAboveGround();
+    this.terrainDetail.update(this.camera.position);
     this.updateChunkLods();
+    this.sunShadows.update(this.camera, this.groundHeightAt);
 
     if (this.currentSpec?.geography.waterEnabled) {
       const hidden: Array<THREE.Object3D | null> = [
@@ -1954,11 +1565,9 @@ export class ViewportController {
         this.overlayGroup,
         this.grassGroup,
       ];
-      if (this.waterReflection.shouldSkipBushesInReflection()) {
-        for (let i = 0; i < this.scatterChunks.length; i++) {
-          const sc = this.scatterChunks[i]!;
-          if (sc.kind === SCATTER_KIND.BUSH) hidden.push(sc.mesh);
-        }
+      const { objectDistance } = this.waterReflection;
+      for (const { mesh, asset, center } of this.scatterChunks) {
+        if (asset.undergrowth || center.distanceTo(this.camera.position) > objectDistance) hidden.push(mesh);
       }
       this.waterReflection.update(this.renderer, this.scene, this.camera, hidden);
 
@@ -1966,20 +1575,14 @@ export class ViewportController {
       const planeY = this.waterReflection.activePlaneY;
       const reflMat = this.waterReflection.textureMatrix;
 
-      this.oceanMatBundle.uniforms.uHasPlanarReflect.value = hasPlanar;
-      this.oceanMatBundle.uniforms.uReflectPlaneY.value = planeY;
-      this.oceanMatBundle.uniforms.uReflectMatrix.value.copy(reflMat);
-
-      this.lakeMatBundle.uniforms.uHasPlanarReflect.value = hasPlanar;
-      this.lakeMatBundle.uniforms.uReflectPlaneY.value = planeY;
-      this.lakeMatBundle.uniforms.uReflectMatrix.value.copy(reflMat);
-
-      this.riverMatBundle.uniforms.uHasPlanarReflect.value = hasPlanar;
-      this.riverMatBundle.uniforms.uReflectPlaneY.value = planeY;
-      this.riverMatBundle.uniforms.uReflectMatrix.value.copy(reflMat);
+      for (const { uniforms } of [this.oceanMatBundle, this.lakeMatBundle, this.riverMatBundle]) {
+        uniforms.uHasPlanarReflect.value = hasPlanar;
+        uniforms.uReflectPlaneY.value = planeY;
+        uniforms.uReflectMatrix.value.copy(reflMat);
+      }
     }
 
-    this.renderer.render(this.scene, this.camera);
+    this.lighting.render(this.scene, this.camera);
   };
 
   public dispose(): void {
@@ -2011,6 +1614,7 @@ export class ViewportController {
     this.waterfallMistBundle.material.dispose();
     this.waterReflection.dispose();
     this.terrainWaterMap?.dispose();
+    this.flowTexture?.dispose();
     this.terrainWaterMap = null;
     this.clearGroup(this.roadGroup);
     this.clearGroup(this.settlementGroup, false);
@@ -2019,15 +1623,16 @@ export class ViewportController {
     this.grassChunks = [];
     this.clearGroup(this.overlayGroup);
 
-    this.scatterGeometries.forEach((g) => g.dispose());
-    this.desertRockGeometry.dispose();
+    disposeScatterAssets(this.scatterAssets);
+    this.foliage.dispose();
+    this.lighting.dispose();
+    this.sunShadows.dispose();
+    this.terrainDetail.dispose();
     this.grassTuftGeometry.dispose();
-    this.grassTuftMatBundle.material.dispose();
+    this.grassTuftMatBundle.dispose();
     Object.values(this.buildingGeometries).forEach((g) => g.dispose());
     this.terrainMatBundle.dispose();
     this.skirtMaterial.dispose();
-    this.foliageMaterial.dispose();
-    this.rockMaterial.dispose();
     this.buildingMaterial.dispose();
     this.sky.mesh.geometry.dispose();
     this.sky.mesh.material.dispose();

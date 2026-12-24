@@ -135,6 +135,11 @@ export const SCATTER_KIND = {
   OAK: 1,
   BUSH: 2,
   ROCK: 3,
+  PALM: 4,
+  BIRCH: 5,
+  FERN: 6,
+  DRY_SHRUB: 7,
+  CACTUS: 8,
 } as const;
 
 export interface ScatterBuffer {

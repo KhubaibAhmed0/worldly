@@ -1,13 +1,16 @@
 import * as THREE from 'three';
 import { BIOME_INDEX_BY_ID, type GeneratedWorld, type WorldSpec } from '../../core';
+import { findRiverSurfaces } from './waterMeshes';
 
 export interface WaterPlaneCandidate {
   id: string;
-  kind: 'ocean' | 'lake';
+  kind: 'ocean' | 'lake' | 'river';
   yMeters: number;
   center: THREE.Vector3;
   radiusMeters: number;
   areaMeters2: number;
+  /** For water that surrounds land: how far the shore lies from the center. */
+  shoreRadiusMeters?: number;
 }
 
 export interface TerrainWaterMapBundle {
@@ -136,6 +139,7 @@ export function detectReflectionPlanes(
       ),
       radiusMeters: isIsland ? sizeMeters * 1.4 : Math.sqrt(seaArea / Math.PI),
       areaMeters2: seaArea,
+      shoreRadiusMeters: isIsland ? sizeMeters * 0.4 : undefined,
     });
   }
 
@@ -214,8 +218,50 @@ export function detectReflectionPlanes(
     }
   }
 
+  addRiverPlanes(planes, world);
   planes.sort((a, b) => b.areaMeters2 - a.areaMeters2);
   return planes;
+}
+
+/** A river steps down in sections; each one stays within this height, so one flat mirror fits it. */
+const RIVER_PLANE_DROP = 1.6;
+const RIVER_PLANE_MIN_LENGTH = 14;
+
+function addRiverPlanes(planes: WaterPlaneCandidate[], world: GeneratedWorld): void {
+  for (const river of world.rivers) {
+    const { reaches, pools } = findRiverSurfaces(river, world);
+    pools.forEach((pool, index) => {
+      planes.push({
+        id: `pool_${river.id}_${index}`,
+        kind: 'river',
+        yMeters: pool.y,
+        center: new THREE.Vector3(pool.center.x, pool.y, pool.center.z),
+        radiusMeters: pool.radius,
+        areaMeters2: Math.PI * pool.radius * pool.radius,
+      });
+    });
+    reaches.forEach((reach, reachIndex) => {
+      let start = 0;
+      for (let i = 1; i <= reach.length; i++) {
+        const first = reach[start]!;
+        const last = reach[i - 1]!;
+        if (i < reach.length && Math.abs(first.y - reach[i]!.y) <= RIVER_PLANE_DROP && i - start < 40) continue;
+        const length = Math.hypot(last.x - first.x, last.z - first.z);
+        if (length >= RIVER_PLANE_MIN_LENGTH) {
+          const yMeters = (first.y + last.y) / 2;
+          planes.push({
+            id: `river_${river.id}_${reachIndex}_${start}`,
+            kind: 'river',
+            yMeters,
+            center: new THREE.Vector3((first.x + last.x) / 2, yMeters, (first.z + last.z) / 2),
+            radiusMeters: length / 2 + last.halfWidth,
+            areaMeters2: length * (first.halfWidth + last.halfWidth),
+          });
+        }
+        start = i;
+      }
+    });
+  }
 }
 
 /**
@@ -227,31 +273,38 @@ export function selectActiveReflectionPlane(
   cameraDir: THREE.Vector3,
   planes: readonly WaterPlaneCandidate[],
   previousId: string | null = null,
+  frustum: THREE.Frustum | null = null,
 ): WaterPlaneCandidate | null {
   if (planes.length === 0) return null;
 
   let best: WaterPlaneCandidate | null = null;
   let bestScore = -Infinity;
   const toPlane = new THREE.Vector3();
+  const bounds = new THREE.Sphere();
 
   for (let i = 0; i < planes.length; i++) {
     const plane = planes[i]!;
     // Camera must be above the reflecting water plane
     if (cameraPos.y <= plane.yMeters + 0.5) continue;
+    if (frustum && !frustum.intersectsSphere(bounds.set(plane.center, plane.radiusMeters))) continue;
 
     toPlane.subVectors(plane.center, cameraPos);
-    const dist = Math.max(1, toPlane.length());
-    const viewAlign = Math.max(0.15, toPlane.dot(cameraDir) / dist + 0.35);
-    const effectiveDist = Math.max(20, dist - plane.radiusMeters * 0.65);
-    const areaWeight = Math.pow(plane.areaMeters2, 0.42);
-    const hysteresis = plane.id === previousId ? 1.15 : 1.0;
+    const viewAlign = Math.max(0.15, toPlane.dot(cameraDir) / Math.max(1, toPlane.length()) + 0.35);
+    const horizontal = Math.hypot(toPlane.x, toPlane.z);
+    const toShore = plane.shoreRadiusMeters
+      ? Math.max(0, plane.shoreRadiusMeters - horizontal)
+      : Math.max(0, horizontal - plane.radiusMeters);
+    const distance = Math.max(8, Math.hypot(toShore, toPlane.y));
+    // Roughly how large the water looks from here, so a stream at your feet beats a distant sea
+    const apparentSize = Math.sqrt(Math.min(plane.areaMeters2, 9 * distance * distance)) / distance;
+    const hysteresis = plane.id === previousId ? 1.25 : 1.0;
 
-    const score = (areaWeight * viewAlign * hysteresis) / (1 + effectiveDist * 0.0028);
+    const score = apparentSize * viewAlign * hysteresis;
     if (score > bestScore) {
       bestScore = score;
       best = plane;
     }
   }
 
-  return best ?? planes[0]!;
+  return best;
 }

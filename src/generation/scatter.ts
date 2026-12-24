@@ -23,7 +23,7 @@ export interface ScatterInput {
   regionalMaps?: RegionalClimateMaps;
 }
 
-const MAX_INSTANCES = 16000;
+const MAX_INSTANCES = 24000;
 
 function cellHash01(seedHash: number, cx: number, cz: number, channel: number): number {
   let h = (seedHash ^ Math.imul(cx, 374761393) ^ Math.imul(cz, 668265263) ^ Math.imul(channel, 2147483647)) >>> 0;
@@ -55,6 +55,31 @@ export function generateScatter(input: ScatterInput, spec: WorldSpec): ScatterBu
   const scaleList: number[] = [];
   const rotList: number[] = [];
 
+  const push = (kind: number, nx: number, nz: number, y: number, scale: number, rotRoll: number) => {
+    kindsList.push(kind);
+    nxList.push(nx);
+    nzList.push(nz);
+    yList.push(y);
+    scaleList.push(scale);
+    rotList.push(rotRoll * Math.PI * 2);
+  };
+  // Objects on knife-edge summits seem to float once distant terrain is simplified
+  const summitDrop = 4 / spec.dimensions.maxElevationMeters;
+  const onSummit = (idx: number): boolean => {
+    const x = idx % res;
+    const z = (idx - x) / res;
+    if (x < 2 || z < 2 || x > res - 3 || z > res - 3) return false;
+    const h = input.heights;
+    const around = (h[idx - 2]! + h[idx + 2]! + h[idx - 2 * res]! + h[idx + 2 * res]!) * 0.25;
+    return h[idx]! - around > summitDrop;
+  };
+  const blocked = (idx: number): boolean =>
+    onSummit(idx) ||
+    (waterEnabled && (input.heights[idx]! <= seaLevel + 0.01 || input.waterDepth[idx]! > 0.002)) ||
+    input.riverMask[idx] === 1 ||
+    input.roadMask[idx] === 1 ||
+    input.settlementMask[idx] === 1;
+
   const vegMultMap = input.regionalMaps?.vegetationMultiplier;
   const rockDensityMap = input.regionalMaps?.rockDensity;
 
@@ -74,11 +99,7 @@ export function generateScatter(input: ScatterInput, spec: WorldSpec): ScatterBu
       const idx = iz * res + ix;
 
       const h = input.heights[idx]!;
-      if (waterEnabled && h <= seaLevel + 0.01) continue;
-      if (waterEnabled && input.waterDepth[idx]! > 0.002) continue;
-      if (input.riverMask[idx] === 1 || input.roadMask[idx] === 1 || input.settlementMask[idx] === 1) {
-        continue;
-      }
+      if (blocked(idx)) continue;
 
       const slope = input.slopes[idx]!;
       const biome = input.biomes[idx]!;
@@ -113,9 +134,11 @@ export function generateScatter(input: ScatterInput, spec: WorldSpec): ScatterBu
 
       if (category === 'desert') {
         if (slope > 0.78 || h > 0.64) continue;
-        const talusBand = slope > 0.22 && slope < 0.66;
-        spawnChance = (talusBand ? 0.16 : 0.02) * (0.45 + rockField * 1.1) * regRockMult;
-        chosenKind = SCATTER_KIND.ROCK;
+        // Plants gather in patches on gentle ground; loose rock belongs to the debris pass below
+        const patch = groveMask > 0.54 ? 1 : groveMask > 0.42 ? 0.35 : 0.06;
+        spawnChance = slope < 0.3 ? 0.42 * patch : 0.05 * patch;
+        chosenKind =
+          roll < 0.3 ? SCATTER_KIND.CACTUS : roll < 0.94 ? SCATTER_KIND.DRY_SHRUB : SCATTER_KIND.ROCK;
       } else if (biome === BIOME_INDEX_BY_ID.forest) {
         if (slope > 0.52 || h > 0.62) continue;
         // Dense coherent forest groves with natural sunny clearings
@@ -131,11 +154,14 @@ export function generateScatter(input: ScatterInput, spec: WorldSpec): ScatterBu
         } else if (category === 'alpine') {
           chosenKind = roll < 0.88 ? SCATTER_KIND.PINE : SCATTER_KIND.OAK;
         } else if (category === 'tropical') {
-          chosenKind = roll < 0.84 ? SCATTER_KIND.OAK : SCATTER_KIND.BUSH;
+          // Palms rule the warm lowlands and give way to broadleaf canopy uphill
+          const palmShare = h < seaLevel + 0.16 ? 0.72 : 0.4;
+          chosenKind = roll < 0.15 + 0.85 * palmShare ? SCATTER_KIND.PALM : SCATTER_KIND.OAK;
         } else if (temperature < 0.5 || h > seaLevel + 0.34) {
           chosenKind = roll < 0.68 ? SCATTER_KIND.PINE : SCATTER_KIND.OAK;
         } else {
-          chosenKind = roll < 0.68 ? SCATTER_KIND.OAK : SCATTER_KIND.PINE;
+          chosenKind =
+            roll < 0.6 ? SCATTER_KIND.OAK : roll < 0.84 ? SCATTER_KIND.BIRCH : SCATTER_KIND.PINE;
         }
       } else if (biome === BIOME_INDEX_BY_ID.plains) {
         if (slope > 0.48 || h > 0.60) continue;
@@ -147,12 +173,15 @@ export function generateScatter(input: ScatterInput, spec: WorldSpec): ScatterBu
           Math.min(1.4, regVegMult);
         if (category === 'alpine') {
           chosenKind = roll < 0.65 ? SCATTER_KIND.PINE : roll < 0.85 ? SCATTER_KIND.BUSH : SCATTER_KIND.ROCK;
+        } else if (category === 'tropical') {
+          chosenKind =
+            roll < 0.62 ? SCATTER_KIND.PALM : roll < 0.8 ? SCATTER_KIND.OAK : SCATTER_KIND.FERN;
         } else {
           chosenKind =
-            roll < 0.52
+            roll < 0.46
               ? SCATTER_KIND.OAK
-              : roll < 0.76
-                ? SCATTER_KIND.PINE
+              : roll < 0.72
+                ? SCATTER_KIND.BIRCH
                 : roll < 0.92
                   ? SCATTER_KIND.BUSH
                   : SCATTER_KIND.ROCK;
@@ -177,7 +206,7 @@ export function generateScatter(input: ScatterInput, spec: WorldSpec): ScatterBu
       if (spawnRoll > spawnChance) continue;
 
       const scaleBase =
-        chosenKind === SCATTER_KIND.PINE
+        chosenKind === SCATTER_KIND.PINE || chosenKind === SCATTER_KIND.PALM
           ? 0.95 + scaleRoll * 0.85
           : chosenKind === SCATTER_KIND.OAK
             ? 0.9 + scaleRoll * 0.75
@@ -185,12 +214,64 @@ export function generateScatter(input: ScatterInput, spec: WorldSpec): ScatterBu
               ? 0.75 + scaleRoll * 0.65
               : 0.75 + scaleRoll * 1.45;
 
-      kindsList.push(chosenKind);
-      nxList.push(nx);
-      nzList.push(nz);
-      yList.push(h);
-      scaleList.push(scaleBase);
-      rotList.push(rotRoll * Math.PI * 2);
+      push(chosenKind, nx, nz, h, scaleBase, rotRoll);
+    }
+  }
+
+  // Second layer: debris fans below cliffs and undergrowth beneath the tree canopy
+  const uphillReach = Math.max(1, Math.round(22 / (sizeMeters / (res - 1))));
+  for (let cz = -maxIndex; cz < maxIndex && kindsList.length < MAX_INSTANCES; cz++) {
+    for (let cx = -maxIndex; cx < maxIndex && kindsList.length < MAX_INSTANCES; cx++) {
+      const wx = (cx + 0.5 + (cellHash01(seedHash, cx, cz, 11) - 0.5) * 0.8) * pitchMeters;
+      const wz = (cz + 0.5 + (cellHash01(seedHash, cx, cz, 12) - 0.5) * 0.8) * pitchMeters;
+      const ix = Math.round((wx / sizeMeters + 0.5) * (res - 1));
+      const iz = Math.round((wz / sizeMeters + 0.5) * (res - 1));
+      if (ix < 2 || iz < 2 || ix > res - 3 || iz > res - 3) continue;
+      const idx = iz * res + ix;
+      const slope = input.slopes[idx]!;
+      if (slope > 0.72 || blocked(idx)) continue;
+
+      const gx = input.heights[idx + 1]! - input.heights[idx - 1]!;
+      const gz = input.heights[idx + res]! - input.heights[idx - res]!;
+      const len = Math.hypot(gx, gz);
+      let cliffAbove = 0;
+      if (len > 1e-6) {
+        for (let k = 1; k <= 2; k++) {
+          const ux = Math.round(ix + (gx / len) * uphillReach * k);
+          const uz = Math.round(iz + (gz / len) * uphillReach * k);
+          if (ux < 0 || uz < 0 || ux >= res || uz >= res) break;
+          cliffAbove = Math.max(cliffAbove, (input.slopes[uz * res + ux]! - 0.85) / k);
+        }
+      }
+
+      const spawnRoll = cellHash01(seedHash, cx, cz, 13);
+      const kindRoll = cellHash01(seedHash, cx, cz, 14);
+      const scaleRoll = cellHash01(seedHash, cx, cz, 15);
+      const rotRoll = cellHash01(seedHash, cx, cz, 16);
+      const debrisRock = rockDensityMap ? Math.min(1.4, rockDensityMap[idx]!) : 1;
+
+      if (cliffAbove > 0) {
+        if (spawnRoll > Math.min(0.62, 0.24 + cliffAbove * 0.7) * debrisRock) continue;
+        // Mostly small stones with the occasional large fallen block
+        const scale = 0.45 + scaleRoll ** 3.5 * 2.6;
+        push(SCATTER_KIND.ROCK, wx / sizeMeters + 0.5, wz / sizeMeters + 0.5, input.heights[idx]!, scale, rotRoll);
+        continue;
+      }
+
+      const biome = input.biomes[idx]!;
+      const inForest = biome === BIOME_INDEX_BY_ID.forest;
+      if (category === 'desert' || slope > 0.45 || (!inForest && biome !== BIOME_INDEX_BY_ID.plains)) continue;
+      const grove = (forestClusterNoise(wx * 0.0048, wz * 0.0048) + 1) * 0.5;
+      if (spawnRoll > (inForest ? 0.34 : 0.1) * (0.4 + grove)) continue;
+      const fernShare = category === 'tropical' ? 0.75 : inForest ? 0.5 : 0.1;
+      push(
+        kindRoll < fernShare ? SCATTER_KIND.FERN : SCATTER_KIND.BUSH,
+        wx / sizeMeters + 0.5,
+        wz / sizeMeters + 0.5,
+        input.heights[idx]!,
+        0.65 + scaleRoll * 0.7,
+        rotRoll,
+      );
     }
   }
 

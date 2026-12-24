@@ -14,11 +14,13 @@ import {
 import {
   WATER_TYPE_CONFIGS,
   createWaterMaterial,
+  deriveWaterDepthPalette,
+} from '../src/editor/viewport/waterShader';
+import {
   createWaterfallMaterial,
   createWaterfallMistMaterial,
   createWaterfallSplashMaterial,
-  deriveWaterDepthPalette,
-} from '../src/editor/viewport/waterShader';
+} from '../src/editor/viewport/waterfallShader';
 import {
   buildTerrainWaterMap,
   detectReflectionPlanes,

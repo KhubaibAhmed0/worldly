@@ -20,6 +20,11 @@ function layerStats(buf: Uint8Array, channel: number): { mean: number; stdDev: n
   return { mean, stdDev: Math.sqrt(sq / n) };
 }
 
+/** Element-wise check; `toEqual` takes seconds on buffers this large. */
+function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
+  return a.length === b.length && a.every((value, i) => value === b[i]);
+}
+
 describe('Procedural PBR terrain texture system', () => {
   it('generates 6 distinct, deterministic, non-flat PBR material layers', () => {
     const a = buildTerrainTextureBuffers(128);
@@ -30,8 +35,8 @@ describe('Procedural PBR terrain texture system', () => {
     expect(a.normalRoughHeight.length).toBe(128 * 128 * 4 * TERRAIN_LAYER_COUNT);
 
     // Deterministic bit-identical output
-    expect(a.albedoAO).toEqual(b.albedoAO);
-    expect(a.normalRoughHeight).toEqual(b.normalRoughHeight);
+    expect(sameBytes(a.albedoAO, b.albedoAO)).toBe(true);
+    expect(sameBytes(a.normalRoughHeight, b.normalRoughHeight)).toBe(true);
 
     // Every layer must have real surface relief (non-flat normals & height, not flat paint)
     for (let i = 0; i < TERRAIN_LAYER_COUNT; i++) {

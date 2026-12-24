@@ -17,5 +17,8 @@ export default defineConfig({
   test: {
     environment: 'node',
     include: ['tests/**/*.test.ts'],
+    // One worker per physical core; more starves the tests that check time budgets
+    minWorkers: 1,
+    maxWorkers: '50%',
   },
 });

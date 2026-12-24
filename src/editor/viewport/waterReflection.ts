@@ -7,7 +7,10 @@ export interface ReflectionQualityConfig {
   minFrameInterval: number;
   cameraMoveEpsilonSq: number;
   cameraAngleEpsilon: number;
-  skipBushes: boolean;
+  /** Frames between refreshes while the camera rests; keeps clouds moving in the mirror image. */
+  idleFrameInterval: number;
+  /** Trees and rocks further from the camera than this are left out of the mirror image. */
+  objectDistance: number;
 }
 
 export const REFLECTION_QUALITY_CONFIGS: Record<QualityProfile, ReflectionQualityConfig> = {
@@ -16,23 +19,42 @@ export const REFLECTION_QUALITY_CONFIGS: Record<QualityProfile, ReflectionQualit
     minFrameInterval: 3,
     cameraMoveEpsilonSq: 4.0,
     cameraAngleEpsilon: 0.0025,
-    skipBushes: true,
+    idleFrameInterval: 24,
+    objectDistance: 320,
   },
   balanced: {
     maxDimension: 576,
     minFrameInterval: 1,
     cameraMoveEpsilonSq: 0.25,
     cameraAngleEpsilon: 0.0006,
-    skipBushes: false,
+    idleFrameInterval: 10,
+    objectDistance: 700,
   },
   quality: {
     maxDimension: 896,
     minFrameInterval: 1,
     cameraMoveEpsilonSq: 0.04,
     cameraAngleEpsilon: 0.0002,
-    skipBushes: false,
+    idleFrameInterval: 5,
+    objectDistance: 1400,
   },
 };
+
+/** The mirror image covers a little more than the screen, so waves can sample past its edges. */
+const VIEW_MARGIN = 1.08;
+/** Water seen more steeply than this reflects about 2% of the light, too little to be worth drawing. */
+const STEEPEST_REFLECTING_VIEW = THREE.MathUtils.degToRad(52);
+
+/** Angle below the horizon of the shallowest line of sight on screen; negative when the horizon is visible. */
+export function shallowestViewAngle(camera: THREE.PerspectiveCamera, direction: THREE.Vector3): number {
+  const halfV = THREE.MathUtils.degToRad(camera.fov / 2);
+  return Math.asin(THREE.MathUtils.clamp(-direction.y, -1, 1)) - halfV;
+}
+
+/** Shadow settings that can be reduced while the mirror image is drawn. */
+export interface ReflectionShadowUniforms {
+  uShadowTaps: { value: number };
+}
 
 /**
  * Shared single-target planar reflection renderer with Lengyel oblique near-plane clipping.
@@ -56,6 +78,8 @@ export class WaterReflectionManager {
   private readonly viewVec = new THREE.Vector3();
   private readonly rotMatrix = new THREE.Matrix4();
   private readonly clipPlane = new THREE.Vector4();
+  private readonly frustum = new THREE.Frustum();
+  private readonly viewProjection = new THREE.Matrix4();
   private readonly qVec = new THREE.Vector4();
 
   private readonly lastCamPos = new THREE.Vector3(Infinity, Infinity, Infinity);
@@ -68,7 +92,12 @@ export class WaterReflectionManager {
   private frameCounter = 0;
   private forceDirty = true;
 
-  constructor(quality: QualityProfile = 'balanced', width = 1024, height = 640) {
+  constructor(
+    quality: QualityProfile = 'balanced',
+    width = 1024,
+    height = 640,
+    private readonly shadowUniforms: ReflectionShadowUniforms | null = null,
+  ) {
     this.quality = quality;
     this.viewportWidth = Math.max(1, width);
     this.viewportHeight = Math.max(1, height);
@@ -77,13 +106,14 @@ export class WaterReflectionManager {
     this.renderTarget = new THREE.WebGLRenderTarget(dims.w, dims.h, {
       type: THREE.HalfFloatType,
       format: THREE.RGBAFormat,
-      minFilter: THREE.LinearFilter,
+      minFilter: THREE.LinearMipmapLinearFilter,
       magFilter: THREE.LinearFilter,
       depthBuffer: true,
       stencilBuffer: false,
       samples: 0,
     });
-    this.renderTarget.texture.generateMipmaps = false;
+    // Smaller levels serve as ready-made blur for rough and distant water
+    this.renderTarget.texture.generateMipmaps = true;
   }
 
   private computeTargetSize(): { w: number; h: number } {
@@ -124,8 +154,9 @@ export class WaterReflectionManager {
     this.forceDirty = true;
   }
 
-  public shouldSkipBushesInReflection(): boolean {
-    return REFLECTION_QUALITY_CONFIGS[this.quality].skipBushes;
+  /** Draw distance for objects in the mirror image under the current quality preset. */
+  public get objectDistance(): number {
+    return REFLECTION_QUALITY_CONFIGS[this.quality].objectDistance;
   }
 
   /**
@@ -148,7 +179,13 @@ export class WaterReflectionManager {
     this.camPos.setFromMatrixPosition(camera.matrixWorld);
     camera.getWorldDirection(this.camDir);
 
-    const chosen = selectActiveReflectionPlane(this.camPos, this.camDir, this.planes, this.lastPlaneId);
+    if (shallowestViewAngle(camera, this.camDir) > STEEPEST_REFLECTING_VIEW) {
+      this.hasActivePlane = false;
+      return false;
+    }
+    this.viewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    this.frustum.setFromProjectionMatrix(this.viewProjection);
+    const chosen = selectActiveReflectionPlane(this.camPos, this.camDir, this.planes, this.lastPlaneId, this.frustum);
     if (!chosen || this.camPos.y <= chosen.yMeters + 0.4) {
       this.hasActivePlane = false;
       return false;
@@ -165,7 +202,7 @@ export class WaterReflectionManager {
       1 - Math.abs(camera.quaternion.dot(this.lastCamQuat)) > cfg.cameraAngleEpsilon;
 
     // Periodic refresh even when camera is still keeps drifting clouds & lighting live in reflections
-    const periodicRefresh = this.frameCounter % (this.quality === 'performance' ? 12 : 4) === 0;
+    const periodicRefresh = this.frameCounter % cfg.idleFrameInterval === 0;
     const throttleGate = this.frameCounter % cfg.minFrameInterval === 0;
 
     if (!this.forceDirty && !planeChanged && !(camMoved && throttleGate) && !periodicRefresh) {
@@ -197,6 +234,8 @@ export class WaterReflectionManager {
     this.reflectionCamera.lookAt(this.targetPos);
     this.reflectionCamera.updateMatrixWorld();
     this.reflectionCamera.projectionMatrix.copy(camera.projectionMatrix);
+    this.reflectionCamera.projectionMatrix.elements[0] /= VIEW_MARGIN;
+    this.reflectionCamera.projectionMatrix.elements[5] /= VIEW_MARGIN;
 
     // Projective texture matrix maps world-space positions to reflection target UVs [0..1]
     this.textureMatrix.set(
@@ -248,6 +287,9 @@ export class WaterReflectionManager {
     const prevTarget = renderer.getRenderTarget();
     const prevShadowAuto = renderer.shadowMap.autoUpdate;
     const prevXr = renderer.xr.enabled;
+    const prevTaps = this.shadowUniforms?.uShadowTaps.value ?? 0;
+    // Ripples hide fine shadow edges, so the mirror image makes do with the cheapest filter
+    if (this.shadowUniforms) this.shadowUniforms.uShadowTaps.value = 4;
 
     renderer.xr.enabled = false;
     renderer.shadowMap.autoUpdate = false;
@@ -259,6 +301,7 @@ export class WaterReflectionManager {
     renderer.setRenderTarget(prevTarget);
     renderer.shadowMap.autoUpdate = prevShadowAuto;
     renderer.xr.enabled = prevXr;
+    if (this.shadowUniforms) this.shadowUniforms.uShadowTaps.value = prevTaps;
 
     for (let i = 0; i < prevVisibility.length; i++) {
       const entry = prevVisibility[i]!;

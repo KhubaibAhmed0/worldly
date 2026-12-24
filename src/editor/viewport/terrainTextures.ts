@@ -223,25 +223,20 @@ function packLayerOutputs(
   const count = size * size;
   const albedoAO = new Uint8Array(count * 4);
   const normalRoughHeight = new Uint8Array(count * 4);
-  const mask = size - 1;
-  const isPow2 = (size & mask) === 0;
-  const wrap = isPow2
-    ? (c: number) => c & mask
-    : (c: number) => ((c % size) + size) % size;
-
-  const hAt = (x: number, y: number) => heightBuf[wrap(y) * size + wrap(x)]!;
+  // Neighbor lookups reach 7 texels past each edge, so wrap them through a small table
+  const wrapped = Int32Array.from({ length: size + 14 }, (_, i) => (i - 7 + size) % size);
 
   for (let y = 0; y < size; y++) {
-    const ym = wrap(y - 1);
-    const yp = wrap(y + 1);
-    const ym2 = wrap(y - 3);
-    const yp2 = wrap(y + 3);
-    const ym6 = wrap(y - 7);
-    const yp6 = wrap(y + 7);
+    const ym = wrapped[y + 6]!;
+    const yp = wrapped[y + 8]!;
+    const ym2 = wrapped[y + 4]!;
+    const yp2 = wrapped[y + 10]!;
+    const ym6 = wrapped[y + 0]!;
+    const yp6 = wrapped[y + 14]!;
     const row = y * size;
     for (let x = 0; x < size; x++) {
-      const xm = wrap(x - 1);
-      const xp = wrap(x + 1);
+      const xm = wrapped[x + 6]!;
+      const xp = wrapped[x + 8]!;
       const idx = row + x;
       const h = heightBuf[idx]!;
 
@@ -259,22 +254,22 @@ function packLayerOutputs(
 
       const nx = -gx * normalStrength;
       const ny = -gy * normalStrength;
-      const invLen = 1 / Math.hypot(nx, ny, 1);
+      const invLen = 1 / Math.sqrt(nx * nx + ny * ny + 1);
 
       // Multi-ring cavity AO so crevices, cracks and grass roots darken naturally
-      const xm2 = wrap(x - 3);
-      const xp2 = wrap(x + 3);
-      const xm6 = wrap(x - 7);
-      const xp6 = wrap(x + 7);
+      const xm2 = wrapped[x + 4]!;
+      const xp2 = wrapped[x + 10]!;
+      const xm6 = wrapped[x + 0]!;
+      const xp6 = wrapped[x + 14]!;
       const localAvg =
-        (hAt(xm2, y) +
-          hAt(xp2, y) +
-          hAt(x, ym2) +
-          hAt(x, yp2) +
-          hAt(xm6, ym6) +
-          hAt(xp6, ym6) +
-          hAt(xm6, yp6) +
-          hAt(xp6, yp6)) *
+        (heightBuf[row + xm2]! +
+          heightBuf[row + xp2]! +
+          heightBuf[ym2 * size + x]! +
+          heightBuf[yp2 * size + x]! +
+          heightBuf[ym6 * size + xm6]! +
+          heightBuf[ym6 * size + xp6]! +
+          heightBuf[yp6 * size + xm6]! +
+          heightBuf[yp6 * size + xp6]!) *
         0.125;
       const cavity = clamp01(1 - Math.max(0, localAvg - h) * aoStrength);
       const ao = clamp01(0.42 + 0.58 * cavity * (0.65 + 0.35 * h));
@@ -337,7 +332,9 @@ function generateGrassLayer(size: number): TerrainLayerData {
   };
 
   const scale = size / 512;
-  const wrapCoord = (c: number) => ((c % size) + size) % size;
+  const mask = size - 1;
+  const isPow2 = (size & mask) === 0;
+  const wrapCoord = (c: number) => (isPow2 ? c & mask : ((c % size) + size) % size);
 
   for (let t = 0; t < tuftCount; t++) {
     const cx = nextRand() * size;
@@ -420,12 +417,6 @@ function generateRockLayer(size: number): TerrainLayerData {
   const roughBuf = new Float32Array(count);
   const heightBuf = new Float32Array(count);
 
-  // Sparse heavily-warped fracture plates (natural craggy granite/cliff faces, never masonry/cobbles!)
-  const macroCrags = makeVoronoiGrid(4, 3, 0.92, 401);
-  const medJoints = makeVoronoiGrid(9, 7, 0.94, 509);
-  const v1 = { d1: 0, edge: 0, val: 0, facet: 0 };
-  const v2 = { d1: 0, edge: 0, val: 0, facet: 0 };
-
   for (let y = 0; y < size; y++) {
     const v = y / size;
     const row = y * size;
@@ -433,64 +424,43 @@ function generateRockLayer(size: number): TerrainLayerData {
       const u = x / size;
       const idx = row + x;
 
-      // Strong multi-scale domain warp turns straight cell borders into organic jagged rock fissures
-      const warpU =
-        (tileFbm(u, v, 3, 3, 3, 701, 0.56) - 0.5) * 0.24 +
-        (tileNoise(u, v, 12, 12, 719) - 0.5) * 0.055;
-      const warpV =
-        (tileFbm(u, v, 3, 3, 3, 733, 0.56) - 0.5) * 0.22 +
-        (tileNoise(u, v, 12, 12, 751) - 0.5) * 0.055;
+      const warpU = (tileFbm(u, v, 3, 3, 3, 701, 0.55) - 0.5) * 0.16;
+      const warpV = (tileFbm(u, v, 3, 3, 3, 733, 0.55) - 0.5) * 0.16;
       const wu = (((u + warpU) % 1) + 1) % 1;
       const wv = (((v + warpV) % 1) + 1) % 1;
 
-      sampleVoronoi(macroCrags, wu, wv, v1);
-      sampleVoronoi(medJoints, (((u + warpU * 0.85) % 1) + 1) % 1, (((v + warpV * 0.85) % 1) + 1) % 1, v2);
+      // Broad creased planes at three sizes read as chiseled faces without outlining every block
+      const buttress = tileRidged(wu, wv, 5, 3, 2, 907);
+      const chisel = tileRidged(wu, wv, 11, 8, 2, 929);
+      const chips = tileRidged(u, v, 26, 22, 2, 941);
+      const grain = tileFbm(u, v, 48, 48, 2, 947, 0.55);
 
-      // Natural irregular geological bedding (organic warped multi-frequency layers, NOT regular brick lines!)
-      const bedWarp = tileFbm(u, v, 3, 3, 3, 811, 0.55) * 0.34;
-      const bedV = (((v + bedWarp) % 1) + 1) % 1;
-      const strataBroad = tileFbm(u, bedV, 2, 5, 3, 829, 0.52);
-      const strataFine = tileFbm(u, bedV, 3, 14, 2, 853, 0.5);
-      const strataLedge = smoothstep(0.32, 0.68, strataBroad * 0.65 + strataFine * 0.35);
+      // Bedding: v maps to world height on cliffs, so these become uneven horizontal ledges
+      const bedV = (((v + (tileFbm(u, v, 2, 2, 3, 811, 0.5) - 0.5) * 0.3) % 1) + 1) % 1;
+      const beds = tileFbm(u, bedV, 2, 9, 2, 829, 0.5);
+      const ledge = smoothstep(0.36, 0.62, beds);
 
-      // Irregular selective crevices (only deeper fractures appear, never uniform grid grout)
-      const fissureZone = tileFbm(u, v, 4, 4, 2, 881, 0.5);
-      const primaryCrevice = smoothstep(0.012, 0.085, v1.edge);
-      const secondaryCrevice = lerp(1.0, smoothstep(0.01, 0.065, v2.edge), smoothstep(0.35, 0.72, fissureZone));
-      const crackMask = primaryCrevice * (0.62 + 0.38 * secondaryCrevice);
+      // Sparse hairline fractures follow noise contours and fade in and out
+      const fracture = Math.abs(tileFbm(wu, wv, 4, 6, 2, 881, 0.5) - 0.5);
+      const fractureZone = smoothstep(0.5, 0.7, tileNoise(u, v, 4, 4, 859));
+      const crack = 1 - (1 - smoothstep(0.004, 0.022, fracture)) * fractureZone * 0.5;
 
-      // Sharp ridged cliff planes + weathered rough micro-pitting
-      const ridgedA = tileRidged(wu, wv, 6, 5, 3, 907);
-      const ridgedB = tileRidged(u, v, 16, 16, 2, 929);
-      const microGrain = tileFbm(u, v, 40, 40, 2, 947, 0.55);
-
-      // Angular natural rock planes dominated by ridged crags & bedding ledges
-      const cragPlane = 0.5 + (v1.val - 0.5) * 0.26 + v1.facet * 0.28 + v2.facet * 0.14;
-      const rawH =
-        ridgedA * 0.36 +
-        cragPlane * 0.24 +
-        strataLedge * 0.19 +
-        ridgedB * 0.13 +
-        microGrain * 0.08;
-      const shapedH = 0.5 + (rawH - 0.5) * 1.32;
-      const h = clamp01(shapedH * (0.42 + 0.58 * crackMask));
+      const rawH = buttress * 0.42 + chisel * 0.28 + ledge * 0.14 + chips * 0.1 + grain * 0.06;
+      const h = clamp01((0.5 + (rawH - 0.46) * 1.55) * crack);
       heightBuf[idx] = h;
 
-      // Natural mineral variation: subtle warm iron oxidation, cool slate facets, pale weathered edges
-      const warmMineral = smoothstep(0.42, 0.84, strataBroad * 0.55 + v1.val * 0.45);
-      const paleEdge = smoothstep(0.66, 0.92, ridgedA * 0.6 + ridgedB * 0.4);
-      const baseTone = 0.38 + h * 0.40 + (strataFine - 0.5) * 0.11;
-      const creviceShade = 0.58 + 0.42 * crackMask;
-
-      rBuf[idx] = (baseTone + warmMineral * 0.065 + paleEdge * 0.075) * creviceShade;
-      gBuf[idx] = (baseTone + warmMineral * 0.028 + paleEdge * 0.070) * creviceShade;
-      bBuf[idx] = (baseTone - warmMineral * 0.022 + paleEdge * 0.060) * creviceShade;
-
-      roughBuf[idx] = clamp01(0.93 - crackMask * 0.12 + (microGrain - 0.5) * 0.12 - paleEdge * 0.05);
+      const warm = smoothstep(0.45, 0.7, beds);
+      const pale = smoothstep(0.62, 0.95, h);
+      const tone = 0.47 + (h - 0.5) * 0.3 + (beds - 0.5) * 0.05 + (grain - 0.5) * 0.08 + pale * 0.05;
+      const shade = 0.8 + 0.2 * crack;
+      rBuf[idx] = (tone + warm * 0.05) * shade;
+      gBuf[idx] = (tone + warm * 0.022) * shade;
+      bBuf[idx] = (tone - warm * 0.016) * shade;
+      roughBuf[idx] = clamp01(0.88 + (grain - 0.5) * 0.12 - pale * 0.05);
     }
   }
 
-  return packLayerOutputs(size, rBuf, gBuf, bBuf, roughBuf, heightBuf, 4.1, 2.3);
+  return packLayerOutputs(size, rBuf, gBuf, bBuf, roughBuf, heightBuf, 3.4, 1.7);
 }
 
 function generateDirtLayer(size: number): TerrainLayerData {

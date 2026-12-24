@@ -12,6 +12,7 @@ import { finalizeGeneratedRegions } from './regions';
 import { generateRivers } from './rivers';
 import { generateRoads } from './roads';
 import { generateScatter } from './scatter';
+import { sculptGullies, sculptMesaCliffs, sharpenCrests } from './sculpt';
 import { generateSettlements } from './settlements';
 import { computeSlopes, enforceIslandPerimeter, synthesizeTerrain } from './terrain';
 import { detectWaterfalls } from './waterfalls';
@@ -33,7 +34,10 @@ export function generateWorld(spec: WorldSpec): GeneratedWorld {
 
   // 1. Hierarchical 3-scale world-space terrain synthesis + regional composition + erosion
   const { heights, regionField, regionalMaps } = synthesizeTerrain(validSpec);
+  sharpenCrests(heights, validSpec);
+  sculptGullies(heights, validSpec);
   applyErosion(heights, validSpec);
+  sculptMesaCliffs(heights, validSpec);
   enforceIslandPerimeter(heights, validSpec);
 
   // 2. Pre-hydrology & watershed-aware river generation (explicit spec rivers + expanded regional network)
